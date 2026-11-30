@@ -27,6 +27,7 @@ from .behavior.demo import make_demo_trades
 from .config import Config
 from .i18n import L
 from .models import Alert, BrokerData, MarketOdds, NewsItem, Position, Trade
+from .quant import base as qbase
 from .quant import keylevels, optimizer, scenario, stopfall
 from .quant import range_trading as rt
 from .quant.analysis import Analysis, analyze
@@ -111,9 +112,18 @@ class Snapshot:
     rates: dict | None = None                                     # Treasury yields and recent auctions
     depth: dict | None = None                                     # S&P depth from free data (activity, spread, option walls)
     funds: dict | None = None                                     # hedge-fund positioning and filings (CFTC / FINRA / SEC)
+    bases: dict[str, qbase.Base] = field(default_factory=dict)    # symbol -> stage of its base (quant/base.py)
+    stock_levels: dict[str, keylevels.IndexState] = field(default_factory=dict)   # symbol -> key levels and today's breaks
+    base_log: list[dict] = field(default_factory=list)            # journal of stage changes and breaks, newest last
+    stock_depth: dict[str, list[str]] = field(default_factory=dict)   # symbol -> depth-data lines
 
     def get(self, symbol: str) -> TickerView | None:
         return next((t for t in self.tickers if t.symbol == symbol), None)
+
+
+def qbase_side(event: str) -> str:
+    """Which side of the base an event belongs to, for the journal."""
+    return "right" if event in ("breakout",) else "left" if event in ("failed", "resumed", "decline", "lost") else "base"
 
 
 def snap_symbols(snap) -> set[str]:
@@ -155,6 +165,10 @@ class Engine:
         self._rates: dict | None = self.store.get_meta("rates:report", None)
         self._depth: dict | None = self.store.get_meta("depth:spx", None)
         self._funds: dict | None = self.store.get_meta("funds:report", None)
+        self._stock_opts: dict = self.store.get_meta("depth:stocks", {}) or {}     # symbol -> option summary
+        self._intr_long: dict[str, pd.DataFrame] = {}     # 60 days of 15-minute bars for the tracked stocks
+        self._intr_long_at = 0.0
+        self._base_cache: dict[tuple, object] = {}
         self._book: dict = {}                             # the user's playbook file
         self._books: dict[str, playbook.IndexBook] = {}
         self._cg_bars: dict[str, pd.DataFrame] = {}       # price history of the stocks members traded
@@ -582,6 +596,15 @@ class Engine:
                     except Exception:
                         log.exception("depth failed")
                     chains = self._option_chains(syms, int(s["options"]["expiries"]))
+                    try:                               # what each stock's own options show (walls, put / call, implied volatility)
+                        spots = self._option_spot(list(chains))
+                        got = {sym: {**d, "ts": now} for sym, ch in chains.items()
+                               if (d := depth.stock_options(ch, (spots.get(sym) or {}).get("price") or 0.0))}
+                        if got:
+                            self._stock_opts = {**self._stock_opts, **got}
+                            self.store.set_meta("depth:stocks", self._stock_opts)
+                    except Exception:
+                        log.exception("stock option depth failed")
                     parts["options"] = flow.scan_options(chains, s["options"], set(self.watchlist.symbols()), now,
                                                          self._option_spot(list(chains)))
                     self.store.set_meta("flow:options_at", now)
@@ -1128,6 +1151,7 @@ class Engine:
         self._load_market(sorted(set(symbols) | {bench} | fx | set(idx) | ({"^VIX"} if idx else set())), force)
         if idx:
             self._load_long(list(idx))
+        self._load_profiles(self._base_symbols(positions))
         snap = self.build_snapshot(positions)
         return snap
 
@@ -1232,7 +1256,7 @@ class Engine:
         self._index_states(snap)
         self._building = snap
         try:
-            self._extra_alerts = (self._index_alerts(snap) + self._bottoming(snap) + self._plan_alerts(snap)
+            self._extra_alerts = (self._index_alerts(snap) + self._bases(snap, positions) + self._bottoming(snap) + self._plan_alerts(snap)
                                   + self._range_alerts(snap) + self._flow_alerts() + self._congress_alerts(snap)
                                   + self._rates_alerts(snap) + self._funds_alerts(snap))
         finally:
@@ -1283,6 +1307,7 @@ class Engine:
         names = {r["symbol"]: r["name"] for r in refs.values()}
         symbols = [str(s) for s in (c.get("symbols") or [])] or \
             [s for pair in ((k, r["symbol"]) for k, r in refs.items()) for s in pair]
+        symbols += [s for s in snap.bases if s not in symbols]          # every stock the base tracker follows
         out: list[Alert] = []
         for sym in dict.fromkeys(symbols):          # first all states, so an alert can mention the peers
             bars = self._daily.get(sym)
@@ -1317,8 +1342,11 @@ class Engine:
                          + (L("（也已达到门槛）", " (threshold also met)") if snap.bottoms[o].triggered else "")
                          for o in dict.fromkeys(symbols) if o != sym and o in snap.bottoms]
                 if peers:
-                    lines.append(L("同时盯着的其它股票 — " + "；".join(peers) + "。",
-                                   "Other stocks being watched — " + "; ".join(peers) + "."))
+                    lines.append(L("同时盯着的其它股票 — " + "；".join(peers[:6]) + "。",
+                                   "Other stocks being watched — " + "; ".join(peers[:6]) + "."))
+                if sym in snap.bases and snap.bases[sym].stage != "none":
+                    lines += [insight.head("筑底阶段与真假检验", "The base and the true-or-false tests")] + \
+                        [insight.tidy(x) for x in insight.base_lines(snap.bases[sym]) + insight.base_tests(snap.bases[sym])]
                 v = snap.get(sym)
                 main = next(iter(snap.indices), None)
                 try:
@@ -1337,6 +1365,194 @@ class Engine:
                 out.append(Alert(f"bottom:{sym}:{st.base_low_date:%Y%m%d}", "bottoming", sym, "warn",
                                  L(f"筑底信号：{label}", f"Bottoming signal: {label}"), "\n".join(lines),
                                  {"score": st.score, "vol_score": st.vol_score, "base_low": st.base_low, "brief": brief.bottom(sym, st, need)}))
+        return out
+
+    # ------------------------------------------------------------------ base tracker: every held stock, both sides
+    def _base_cfg(self) -> dict:
+        return dict(self.cfg.get("alerts.base", {}) or {})
+
+    def _base_symbols(self, positions: dict[str, Position] | None = None) -> list[str]:
+        """The stocks the base tracker follows: everything held (the whole watchlist when nothing is, or by setting)."""
+        c = self._base_cfg()
+        if not c.get("enabled", True):
+            return []
+        if positions is None:
+            positions = self.watchlist.merge_positions(self._broker_positions())
+        watch = list(self.watchlist.symbols())
+        held = [s for s in watch if positions.get(s) is not None and positions[s].qty]
+        syms = watch if str(c.get("scope", "holdings")) == "watchlist" or not held else held
+        syms = list(syms)
+        for k, r in self._references().items():          # the home listing of a tracked stock
+            if k in syms:
+                syms.append(r["symbol"])
+        syms += [str(x) for x in (c.get("symbols") or [])]
+        return [x for x in dict.fromkeys(syms) if x and not x.startswith("^")]
+
+    def _load_profiles(self, symbols: list[str]) -> None:
+        """60 days of 15-minute bars for the tracked stocks (volume at price), refreshed about once an hour."""
+        c = self._base_cfg()
+        if not symbols or not c.get("profile", True) or not hasattr(self.market, "intraday_long"):
+            return
+        now = time.time()
+        if now - self._intr_long_at < float(c.get("profile_minutes", 60)) * 60 and all(x in self._intr_long for x in symbols):
+            return
+        if now < self._backoff_until:
+            return
+        self._intr_long_at = now
+        try:
+            got = self._fetch("intraday_long", symbols)
+            self._intr_long.update(got)
+        except AdapterError as e:
+            log.info("volume profile bars unavailable: %s", e)
+        except Exception:
+            log.exception("volume profile bars failed")
+
+    def _finished(self, sym: str, bars: pd.DataFrame) -> tuple[pd.DataFrame | None, bool]:
+        """(``bars`` up to the last finished session, whether a later, unfinished bar exists)."""
+        fin = self._final_close(sym)
+        if fin is None:
+            return None, False
+        if fin[1] < bars.index[-1]:
+            return bars.loc[:fin[1]], True
+        return bars, False
+
+    def _depth_lines(self, sym: str, price: float, since=None) -> list[str]:
+        try:
+            return insight.depth_lines(sym, price, profile=depth.volume_profile(self._intr_long.get(sym), price),
+                                       options=self._stock_opts.get(sym),
+                                       funds_rep=self._funds if self.cfg.get("funds.enabled", True) else None, since=since)
+        except Exception:
+            log.exception("depth lines failed for %s", sym)
+            return []
+
+    BASE_SEVERITY = {"failed": "high", "resumed": "warn", "decline": "warn", "breakout": "warn", "lost": "warn",
+                     "undercut": "info", "stopped": "info", "neckline": "info"}
+
+    def _bases(self, snap: Snapshot, positions: dict[str, Position] | None = None) -> list[Alert]:
+        """Stage of every tracked stock's base, with a journal entry and an alert for each step: left-side breaks,
+        the stop, the neckline, the right-side breakout, a breakout that is lost and a base that fails."""
+        c = self._base_cfg()
+        if not c.get("enabled", True):
+            return []
+        bench = self._daily.get(self.cfg.get("app.benchmark", "SPY"))
+        memo = dict(self.store.get_meta("base:memo", {}) or {})
+        journal = list(self.store.get_meta("base:log", []) or [])
+        n_log = len(journal)
+        known = {j.get("id") for j in journal[-200:]}
+        kcfg = {"ma": list(c.get("ma") or [50, 200]), "lows": list(c.get("lows") or [20, 60]), "drawdowns": [], "momentum": [],
+                "zones": True, "high": 252, "min_hold": int(c.get("min_hold", 10))}
+        main = next(iter(snap.indices), None)
+        out: list[Alert] = []
+        for sym in self._base_symbols(positions):
+            bars = self._daily.get(sym)
+            if bars is None or len(bars) < 130:
+                continue
+            v = snap.get(sym)
+            ccy = v.currency if v is not None else self._currencies({}).get(sym, "USD" if "." not in sym else "")
+            usd = ccy == "USD" and "." not in sym
+            price = v.price if v is not None and not math.isnan(v.price) else float(bars["close"].iloc[-1])
+            day = v.day_pct if v is not None and not math.isnan(v.price) else None
+            common = dict(bars=bars, day_pct=day, analysis=v.analysis if v is not None else None, indices=snap.indices, vix=snap.vix,
+                          index_bars=self._idx_bars.get(main), usd=usd)
+            try:
+                fin, live = self._finished(sym, bars)
+                if fin is None or len(fin) < 130:
+                    continue
+                key = ("base", sym, fin.index[-1], len(fin))
+                b = self._base_cache.get(key)
+                if b is None:
+                    if len(self._base_cache) > 400:
+                        self._base_cache.clear()
+                    b = self._base_cache[key] = qbase.state(fin, bench["close"] if usd and bench is not None else None, c)
+            except Exception:
+                log.exception("base state failed for %s", sym)
+                continue
+            if not b.ok:
+                continue
+            snap.bases[sym] = b
+            lines = self._depth_lines(sym, price, b.low_date)
+            snap.stock_depth[sym] = lines
+            prev = memo.get(sym)
+            asof = f"{b.asof:%Y-%m-%d}"
+            if prev is None:                  # first sight of this stock: log the steps of the last sessions, without alerts
+                bb = bench["close"] if usd and bench is not None else None
+                for k in range(min(int(c.get("backfill", 60)), len(fin) - 130), 0, -1):
+                    try:
+                        past = qbase.state(fin.iloc[:len(fin) - k], bb, c)
+                    except Exception:
+                        log.exception("base backfill failed for %s", sym)
+                        break
+                    if not past.ok:
+                        continue
+                    evs, nxt = qbase.step(prev, past)
+                    for ev in evs:
+                        aid = f"base:{sym}:{ev}:{past.asof:%Y%m%d}"
+                        if aid not in known:
+                            journal.append({"id": aid, "date": f"{past.asof:%Y-%m-%d}", "symbol": sym, "event": ev,
+                                            "title": insight.tidy(insight.base_title(ev, sym)), "price": past.close, "low": past.low,
+                                            "neck": None if past.neck != past.neck else past.neck, "grade": past.grade, "core": past.core,
+                                            "side": qbase_side(ev), "past": True})
+                            known.add(aid)
+                    prev = nxt
+            if prev is None or prev.get("asof") != asof:                 # one step per finished session
+                evs, nxt = qbase.step(prev, b)
+                for ev in evs:
+                    aid = f"base:{sym}:{ev}:{b.asof:%Y%m%d}"
+                    try:
+                        rec = qbase.record(fin, bench["close"] if usd and bench is not None else None, c, grade=b.grade) if ev == "breakout" else None
+                        title, body = insight.base_alert(sym, b, ev, prev=prev, rec=rec, price=price, depth=lines, **common)
+                        short = brief.base_event(sym, b, ev, insight.base_first(sym, b, ev, prev))
+                    except Exception:
+                        log.exception("base write-up failed for %s", sym)
+                        continue
+                    out.append(Alert(aid, "bottoming", sym, self.BASE_SEVERITY[ev], title, body,
+                                     {"event": ev, "stage": b.stage, "grade": b.grade, "core": b.core, "low": b.low, "brief": short}))
+                    if aid not in known:
+                        journal.append({"id": aid, "date": asof, "symbol": sym, "event": ev, "title": title, "price": b.close, "low": b.low,
+                                        "neck": None if b.neck != b.neck else b.neck, "grade": b.grade, "core": b.core, "side": qbase_side(ev)})
+                        known.add(aid)
+                memo[sym] = nxt
+            if live and not c.get("intraday", True):
+                continue
+            try:                                                        # key levels: left-side breaks, right-side reclaims
+                key = ("lvl", sym, bars.index[-1], len(bars), float(bars["close"].iloc[-1]), live)
+                st = self._base_cache.get(key)
+                if st is None:
+                    st = self._base_cache[key] = keylevels.state(sym, bars, kcfg, name=sym, live=live) or False
+            except Exception:
+                log.exception("stock levels failed for %s", sym)
+                continue
+            if not st:
+                continue
+            snap.stock_levels[sym] = st
+            rng = v.analysis.range if v is not None and v.analysis is not None and v.analysis.ok else None
+            for direction, hits in (("down", st.broken), ("up", st.reclaimed)):
+                if not hits:
+                    continue
+                seen_at: set = set()                      # two rules at one price (20- and 60-day low) are one level
+                hits = [x for x in hits if not (round(x.value, 4) in seen_at or seen_at.add(round(x.value, 4)))]
+                top = max(x.weight for x in hits)
+                sev = ("info" if top < 2 else "warn" if (direction == "up" or live or top < 3) else "high")
+                aid = f"lvl:{sym}:{direction}:{st.asof:%Y%m%d}"
+                try:
+                    title, body = insight.stock_break(sym, st, direction, hits, b=b, hold=kcfg["min_hold"], depth=lines, rng=rng, **common)
+                    short = brief.stock_break(sym, st, direction, hits, b)
+                except Exception:
+                    log.exception("stock break write-up failed for %s", sym)
+                    continue
+                out.append(Alert(aid, "bottoming", sym, sev, title, body,
+                                 {"direction": direction, "levels": [x.key for x in hits], "price": st.price, "brief": short}))
+                if aid not in known:
+                    journal.append({"id": aid, "date": f"{st.asof:%Y-%m-%d}", "symbol": sym, "event": "break_" + direction, "title": title,
+                                    "price": st.price, "low": b.low, "neck": None, "grade": b.grade, "core": b.core,
+                                    "side": "left" if direction == "down" else "right"})
+                    known.add(aid)
+        if memo != (self.store.get_meta("base:memo", {}) or {}):
+            self.store.set_meta("base:memo", memo)
+        if len(journal) != n_log:
+            journal = sorted(journal, key=lambda j: str(j.get("date")))[-400:]
+            self.store.set_meta("base:log", journal)
+        snap.base_log = journal
         return out
 
     def _follow_info(self, snap: Snapshot, sym: str, v: TickerView, plan: dict) -> dict:
@@ -1775,7 +1991,9 @@ class Engine:
         cg_left = max(0, int(self.cfg.get("congress.max_emails_per_day", 6)) - int(quota.get(f"cg{day}", 0)))
         cgs = [a for a in todo if a.kind == "congress" and ranks.get(a.severity, 0) >= cg_min][:cg_left]
         fd_min = ranks.get(str(self.cfg.get("funds.email_min_severity", "warn")), 1)
+        bs_min = ranks.get(str(self.cfg.get("alerts.base.email_min_severity", "warn")), 1)
         todo = [a for a in todo if a.kind not in ("flow", "congress") and not (a.kind == "funds" and ranks.get(a.severity, 0) < fd_min)
+                and not (a.kind == "bottoming" and ranks.get(a.severity, 0) < bs_min)
                 and not (a.kind == "index_level" and ranks.get(a.severity, 0) < idx_min)] + flows + cgs
         if not todo:
             self._status.setdefault("email", ("ok", L(f"邮件提醒：已开启（发往 {s['to']}）", f"E-mail alerts: on (sending to {s['to']})")))

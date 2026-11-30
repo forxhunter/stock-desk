@@ -117,6 +117,46 @@ def bottom(sym: str, st, need: set) -> list[str]:
     return out
 
 
+def _core_marks(b) -> str:
+    from .quant import base as qb
+    return L("、", ", ").join(f"{'✓' if ok else '—' if ok is None else '✗'}{qb.LABELS[k]}" for k, ok, _ in b.tests if k in qb.CORE)
+
+
+def base_event(sym: str, b, event: str, first: str) -> list[str]:
+    """A step of the base tracker: the summary sentence, the tests that count, where it is void."""
+    out = [first]
+    if event in ("breakout", "neckline", "lost", "stopped") and b.stage != "none":
+        out.append(L(f"真假检验 {b.core}/4：{_core_marks(b)}", f"True-or-false tests {b.core}/4: {_core_marks(b)}"))
+    if event in ("breakout", "neckline", "stopped", "lost", "undercut"):
+        watch = L(f"作废位：收盘跌破这一轮低点 {num(b.low)}（{gap(b.low, b.close)}）", f"Void under the low {num(b.low)} ({gap(b.low, b.close)})")
+        if b.neck == b.neck and event != "breakout":
+            watch += L(f"；颈线 {num(b.neck)}（{gap(b.neck, b.close)}）", f"; neckline {num(b.neck)} ({gap(b.neck, b.close)})")
+        out.append(watch)
+    else:
+        out.append(L("接下来看：低点至少守住 5 个交易日才进入止跌观察", "Watch next: the low must hold five sessions before a stop is under watch"))
+    return out
+
+
+def stock_break(sym: str, st, direction: str, hits: list, b=None) -> list[str]:
+    """A stock through key levels: the levels, what the top one usually led to, the base stage."""
+    from .insight import label
+    down = direction == "down"
+    out = [L(f"{sym} {'现价' if st.live else '收盘'} {num(st.price)}（今日 {st.day_pct:+.1f}%），{'跌破' if down else '站上'}：" + "；".join(label(x) for x in hits[:3]),
+             f"{sym} {'at' if st.live else 'closed at'} {num(st.price)} ({st.day_pct:+.1f}% today), {'below' if down else 'above'}: " + "; ".join(label(x) for x in hits[:3]))]
+    rec = st.records.get(f"{hits[0].key}:{direction}")
+    if rec is not None and 21 in rec.fwd:
+        out.append(L(f"这只股票历史上同类事件 {rec.n} 次：之后 21 日中位数 {rec.fwd[21][1] * 100:+.1f}%" + (f"，5 日内收回的占 {rec.back5 * 100:.0f}%" if rec.back5 is not None and down else ""),
+                     f"{rec.n} like events on this stock: median {rec.fwd[21][1] * 100:+.1f}% after 21 sessions" + (f", back above within 5 sessions in {rec.back5 * 100:.0f}%" if rec.back5 is not None and down else "")))
+    if b is not None and b.ok and b.stage != "none":
+        out.append(L(f"筑底阶段：{b.label}，这一轮低点 {num(b.low)}（{gap(b.low, st.price)}）", f"Base: {b.label}, low of this decline {num(b.low)} ({gap(b.low, st.price)})"))
+    nxt = (st.below() if down else st.above())[:1]
+    if nxt:
+        out.append(L(f"{'下一个关键位' if down else '上方下一个关键位'}：{label(nxt[0])}（{gap(nxt[0].value, st.price)}）", f"Next level {'below' if down else 'above'}: {label(nxt[0])} ({gap(nxt[0].value, st.price)})"))
+    if st.live:
+        out.append(L("状态：盘中，未收盘确认", "Status: intraday, not confirmed by a close"))
+    return out
+
+
 def range_edge(sym: str, rg, edge: str, price: float, rec: dict | None) -> list[str]:
     sell = edge == "sell"
     out = [L(f"{sym} 现价 {num(price)}，在区间 {rg.pos * 100:.0f}% 位置（支撑 {num(rg.support)} / 阻力 {num(rg.resistance)}）",

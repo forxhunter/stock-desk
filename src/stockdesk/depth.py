@@ -67,6 +67,70 @@ def fetch(spx: float | None = None, expiries: int = 5) -> dict:
     return out
 
 
+def stock_options(chain: dict, spot: float, band: float = 0.15) -> dict:
+    """What the listed options of one stock show: ``chain`` is {expiry: (calls, puts)} for the nearest expiries.
+
+      walls     the strike with the most put open interest below the price and the most call open interest above it
+      pc_oi     put open interest / call open interest (all strikes of these expiries)
+      pc_vol    put volume / call volume traded today
+      iv        implied volatility at the money, nearest expiry at least 7 days away (Yahoo's figure)
+    Open interest is yesterday's close (it is published once a day); volume is today's so far.
+    """
+    if not chain or not spot:
+        return {}
+    calls = pd.concat([c for c, _ in chain.values()]) if chain else pd.DataFrame()
+    puts = pd.concat([p for _, p in chain.values()]) if chain else pd.DataFrame()
+    if not len(calls) or not len(puts):
+        return {}
+    out: dict = {"spot": float(spot), "expiries": sorted(chain), "walls": option_walls(calls, puts, float(spot), band)}
+    oc, op = float(calls["openInterest"].fillna(0).sum()), float(puts["openInterest"].fillna(0).sum())
+    vc, vp = float(calls["volume"].fillna(0).sum()), float(puts["volume"].fillna(0).sum())
+    out["oi"], out["vol"] = (oc, op), (vc, vp)
+    out["pc_oi"] = op / oc if oc > 0 else None
+    out["pc_vol"] = vp / vc if vc > 0 else None
+    today = pd.Timestamp.now().normalize()
+    for exp in sorted(chain):
+        if (pd.Timestamp(exp) - today).days < 7:
+            continue
+        c, p = chain[exp]
+        ivs = []
+        for df in (c, p):
+            if len(df) and "impliedVolatility" in df:
+                row = df.iloc[(df["strike"] - float(spot)).abs().argsort()[:1]]
+                iv = float(row["impliedVolatility"].iloc[0])
+                if iv == iv and 0.01 < iv < 5:
+                    ivs.append(iv)
+        if ivs:
+            out["iv"], out["iv_expiry"] = sum(ivs) / len(ivs), exp
+            break
+    return out
+
+
+def volume_profile(bars: pd.DataFrame | None, price: float, bins: int = 30) -> dict | None:
+    """Volume at price from intraday bars (each bar's volume placed at its typical price (H+L+C)/3).
+
+      poc     the price bin that traded the most volume ("point of control")
+      above   share of the volume that traded above ``price``: holders who are under water at this price
+      nodes   the three heaviest bins as (low, high, share of volume)
+    """
+    if bars is None or len(bars) < 50 or "volume" not in bars or not price:
+        return None
+    tp = ((bars["high"] + bars["low"] + bars["close"]) / 3).to_numpy(float)
+    v = bars["volume"].to_numpy(float)
+    ok = (v > 0) & (tp == tp)
+    tp, v = tp[ok], v[ok]
+    if len(v) < 50 or v.sum() <= 0 or tp.max() <= tp.min():
+        return None
+    import numpy as np
+    hist, edges = np.histogram(tp, bins=bins, weights=v)
+    tot = float(hist.sum())
+    top = np.argsort(hist)[::-1][:3]
+    idx = pd.DatetimeIndex(bars.index[ok])
+    return {"poc": float((edges[top[0]] + edges[top[0] + 1]) / 2), "above": float(v[tp > price].sum() / tot),
+            "nodes": [(float(edges[k]), float(edges[k + 1]), float(hist[k] / tot)) for k in sorted(top)],
+            "days": int(len(set(idx.date))), "since": idx[0], "low": float(tp.min()), "high": float(tp.max())}
+
+
 def line(d: dict | None) -> str:
     """One line for mail: activity, spread, option walls in S&P points."""
     if not d:

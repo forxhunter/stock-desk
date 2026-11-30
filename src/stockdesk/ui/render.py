@@ -1010,3 +1010,92 @@ def sources_html(snap: Snapshot | None) -> str:
                         f"Last refresh {time.strftime('%H:%M:%S', time.localtime(snap.ts))}  ·  {snap.n_trades} trade records"
                         f"{' (demo data)' if snap.demo_trades else ''}")))
     return "".join(rows)
+
+
+def bases_html(snap, pal: T.Palette) -> str:
+    """Base tracker: where every tracked stock is between a decline and a recovery, the tests, the depth data, the journal."""
+    from .. import insight
+    from ..quant import base as qb
+    bases = getattr(snap, "bases", None) or {}
+    f_s, w_s, n_s = qb.STUDY["solid"]
+    f_w, w_w, n_w = qb.STUDY["weak"]
+    f_a, _, n_a = qb.STUDY["all"]
+    out = [_note(L("每只持仓处在<b>左侧下跌 → 止跌观察 → 筑底中 → 右侧突破</b>的哪一步，按固定公式用<b>已收盘</b>的日线判断；每一步变化都记在下面的“记录”里并提醒。"
+                   "关键位（50 / 200 日线、20 / 60 / 252 日收盘低点、支撑区、52 周高点）的破位和突破盘中就报。只是信号，不是买卖建议。",
+                   "Where each holding is in <b>left-side decline → stop → basing → right-side breakout</b>, judged by fixed formulas on <b>finished</b> daily bars; each step is "
+                   "logged below and raises an alert. Breaks of key levels (50 / 200-day averages, 20 / 60 / 252-day closing lows, support zones, the 52-week high) are "
+                   "reported intraday. Signals only, not recommendations."), T.AMBER)]
+    if not bases:
+        return "".join(out) + _note(L("还没有可跟踪的股票（需要至少 130 个交易日的日线）。", "Nothing to track yet (at least 130 daily bars are needed)."))
+    para = lambda t, c=T.TEXT, m=10: f'<p style="margin:2px 0 2px {m}px; color:{c};">{esc(t)}</p>'
+    stage_col = {"falling": T.RED, "stopped": T.AMBER, "basing": T.AMBER, "right": pal.up, "none": T.SUB}
+    grade_col = {"solid": pal.up, "mixed": T.AMBER, "weak": T.RED}
+
+    rows = []
+    for sym, b in bases.items():
+        st = (getattr(snap, "stock_levels", None) or {}).get(sym)
+        ev = ""
+        if st is not None and st.broken:
+            ev = _span(L("跌破 ", "below ") + esc(L("、", ", ").join(x.name for x in st.broken[:2])), T.RED)
+        elif st is not None and st.reclaimed:
+            ev = _span(L("站上 ", "above ") + esc(L("、", ", ").join(x.name for x in st.reclaimed[:2])), pal.up)
+        graded = b.stage in ("basing", "right")
+        neck = f"{insight.num(b.neck)}（{insight.gap(b.neck, b.close)}）" if b.neck == b.neck and b.stage != "none" else "—"
+        rows.append(f"<tr><td {_TD}><b>{esc(sym)}</b></td><td {_TD}>{_span(esc(b.label), stage_col[b.stage], True)}</td>"
+                    f"<td {_TD} align='right'>{insight.num(b.close)}</td>"
+                    f"<td {_TD} align='right'>{insight.num(b.low)}（{b.low_date:%m-%d}，{insight.gap(b.low, b.close)}）</td>"
+                    f"<td {_TD} align='right'>-{b.drop_pct:.0f}%</td><td {_TD} align='right'>{neck}</td>"
+                    f"<td {_TD}>{(_span(f'{b.core}/4 ' + esc(b.grade_text), grade_col[b.grade], True)) if graded else _span('—', T.DIM)}</td><td {_TD}>{ev}</td></tr>")
+    head = "".join(f"<th {_TH}>{x}</th>" for x in (L("股票", "Stock"), L("阶段", "Stage"), L("收盘", "Close"), L("这一轮低点", "Low of the decline"),
+                                                    L("自高点", "From peak"), L("颈线", "Neckline"), L("真假检验", "True-or-false"), L("今天的关键位", "Key levels today")))
+    out.append(_h(L("现在的阶段", "Stage now"), L("按最近一个已收盘的交易日", "as of the last finished session")))
+    out.append(f'<table cellspacing="0" width="100%"><tr>{head}</tr>{"".join(rows)}</table>')
+
+    log = list(getattr(snap, "base_log", None) or [])[::-1][:40]
+    out.append(_h(L("记录", "Journal"), L("阶段变化与关键位的破位 / 突破，新的在前", "stage changes and breaks of key levels, newest first")))
+    side = {"left": (L("左侧", "left"), T.RED), "right": (L("右侧", "right"), pal.up), "base": (L("筑底", "base"), T.AMBER)}
+    if not log:
+        out.append(_note(L("还没有记录。程序从现在开始跟踪，之后每一步变化都会记在这里。", "Nothing logged yet. Tracking starts now; every later step is logged here.")))
+    for j in log:
+        tag, col = side.get(j.get("side"), side["base"])
+        px = j.get("price")
+        price_text = f"　{insight.num(px)}" if px is not None else ""
+        out.append(f'<p style="margin:2px 0 2px 10px;"><span style="color:{T.SUB};">{esc(str(j.get("date")))}</span>　{_span(esc(tag), col, True)}　{esc(str(j.get("title")))}'
+                   f'<span style="color:{T.SUB};">{esc(price_text)}</span></p>')
+
+    out.append(_h(L("逐只明细", "Each stock"), L("阶段、真假检验、深度数据", "stage, tests, depth data")))
+    depth = getattr(snap, "stock_depth", None) or {}
+    for sym, b in bases.items():
+        out.append(f'<p style="margin:12px 0 2px 0; font-weight:bold;">{esc(sym)}　{_span(esc(b.label), stage_col[b.stage], True)}</p>')
+        for x in insight.base_lines(b):
+            out.append(para(insight.tidy(x)))
+        if b.stage in ("stopped", "basing", "right"):
+            for x in insight.base_tests(b):
+                x = insight.tidy(x)
+                col = pal.up if x.lstrip().startswith("✓") else T.SUB if x.lstrip().startswith(("✗", "—")) else T.TEXT
+                out.append(para(x, col, 10 if x.startswith("·") else 24))
+        elif b.stage == "falling":
+            out.append(para(L("· 还在创新低，真假检验要等低点守住 5 个交易日以后才有意义。", "· Still making new lows; the tests only mean something once the low has held five sessions."), T.SUB))
+        for x in depth.get(sym) or []:
+            out.append(para(x, T.SUB, 10 if x.startswith("·") else 24))
+
+    out.append(_h(L("怎么判断的", "How it is judged")))
+    for x in (
+        L("低点 = 最近 60 个交易日的最低价；高点 = 低点之前 120 个交易日的最高价。跌幅 ≥15% 且 ≥4 个 ATR 才算一轮需要筑底的下跌。",
+          "Low = the lowest low of the last 60 sessions; peak = the highest high of the 120 sessions before it. Only a fall of ≥15 % and ≥4 ATR counts as a decline that needs a base."),
+        L("左侧·仍在下跌：最近 5 个交易日内创过新低。止跌观察：低点守住 5 天以上，但还没有“反弹 ≥1.5 ATR 再回踩 ≥1 ATR”。筑底中：有了反弹高点（颈线）和回踩低点。右侧突破：收盘站上颈线。",
+          "Left side, still falling: a new low within the last 5 sessions. Stop under watch: the low has held 5+ sessions without a rally of ≥1.5 ATR and a pull-back of ≥1 ATR. "
+          "Basing: there is a rally high (the neckline) and a retest low. Right side: a close above the neckline."),
+        L("作废：收盘跌破这一轮低点 = 筑底失败（假筑底），重新计数；突破后收盘跌破回踩低点 = 突破失效，要重新收盘站上颈线才算再次突破。",
+          "Void: a close under the low = the base has failed (a false base) and the count restarts; after a breakout, a close under the retest low = the breakout is lost until a new close above the neckline."),
+        L(f"真假检验的依据：对 104 只美股 2015–2026 年的 {n_a} 次筑底突破逐一统计，平均 {f_a * 100:.0f}% 在 42 个交易日内又跌破低点。计入评级的 4 项里成立 3 项以上（较可靠，{n_s} 次）失败 {f_s * 100:.0f}%，"
+          f"只成立 0–1 项（疑似假筑底，{n_w} 次）失败 {f_w * 100:.0f}%，12 年里每一年都是前者更低。放量突破、缩量回踩、RSI 底背离、涨跌日量比在同一份统计里失败率几乎没有差别，所以只列出来供参考。",
+          f"Basis of the tests: every one of {n_a} breakouts from a base on 104 US stocks, 2015–2026, was counted; {f_a * 100:.0f}% fell under the low again within 42 sessions. With 3 or 4 of the four "
+          f"counting tests (solid, n = {n_s}) {f_s * 100:.0f}% failed; with 0 or 1 (weak, n = {n_w}) {f_w * 100:.0f}% failed, and solid was lower in each of the twelve years. Breakout volume, a light-volume "
+          "retest, RSI divergence and the up / down volume ratio made almost no difference in the same count, so they are listed for reference only."),
+        L("局限：样本是今天的大公司（已经退市的不在内），门槛也是在这份样本上定的；评级只说明“低点再被跌破”的比例，不预测能涨多少。较可靠的筑底仍有五分之一失败。",
+          "Limits: the sample is today's large companies (delisted ones are missing) and the thresholds were set on it; the grade speaks only to how often the low was broken again, not to how far "
+          "the price rises. One solid base in five still failed."),
+        L("完整公式在 src/stockdesk/quant/base.py 顶部，统计可用 scripts/study_base.py 重跑。", "The full formulas are at the top of src/stockdesk/quant/base.py; scripts/study_base.py reruns the count.")):
+        out.append(para(x, T.SUB))
+    return "".join(out)

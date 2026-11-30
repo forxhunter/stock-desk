@@ -1,0 +1,154 @@
+"""Base tracker: stages, the breakout and its loss, a failed base, the tests that count, depth helpers, the engine."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from stockdesk import depth, insight
+from stockdesk.quant import base
+
+from conftest import make_bars
+from test_engine_misc import env  # noqa: F401  (the engine fixture)
+
+
+def _series(tail, n_flat=220):
+    """A flat top at 200, a slide to 100, then ``tail``."""
+    rng = np.random.default_rng(7)
+    top = np.full(n_flat, 200.0) + rng.normal(0, 0.4, n_flat)
+    slide = np.linspace(200, 100, 70)
+    return make_bars(np.r_[top, slide, np.asarray(tail, float)], spread=0.004)
+
+
+RALLY = np.r_[np.linspace(101, 114, 8), np.linspace(113, 105, 6)]            # first rally, then a pull-back that holds
+BREAK = np.r_[RALLY, np.linspace(106, 122, 8)]                                 # ... and a close above the rally high
+
+
+def test_stages_follow_the_decline_and_the_recovery():
+    falling = base.state(_series([]))
+    assert falling.ok and falling.stage == "falling" and falling.drop_pct > 45
+    stopped = base.state(_series(np.linspace(100.5, 103, 7)))
+    assert stopped.stage == "stopped" and stopped.neck != stopped.neck          # the low holds, no structure yet
+    basing = base.state(_series(RALLY))
+    assert basing.stage == "basing" and basing.neck == pytest.approx(114, rel=0.02) and basing.retest > basing.low
+    right = base.state(_series(BREAK))
+    assert right.stage == "right" and right.breakout_date is not None and right.close > right.neck
+    assert {k for k, _, _ in right.tests} == set(base.TESTS)
+    flat = base.state(make_bars(np.full(400, 50.0) + np.sin(np.arange(400) / 9)))
+    assert flat.ok and flat.stage == "none"                                     # no decline, nothing to base from
+
+
+def test_a_lost_breakout_needs_a_new_close_above_the_neckline():
+    lost = base.state(_series(np.r_[BREAK, np.linspace(118, 103.5, 6)]))        # back under the retest low, above the base low
+    assert lost.stage == "basing" and lost.close > lost.low
+    hover = base.state(_series(np.r_[BREAK, np.linspace(118, 103.5, 6), [106, 107, 108]]))
+    assert hover.stage == "basing"                                              # above the retest low again is not a breakout
+    again = base.state(_series(np.r_[BREAK, np.linspace(118, 103.5, 6), np.linspace(106, 124, 7)]))
+    assert again.stage == "right"
+
+
+def test_transitions_name_each_step_and_a_failed_base():
+    steps, prev = [], None
+    full = _series(np.r_[BREAK, np.linspace(120, 92, 12)])                      # ... then it falls through the low
+    for k in range(60, -1, -1):
+        st = base.state(full.iloc[:len(full) - k])
+        ev, prev = base.step(prev, st)
+        steps += ev
+    assert steps[:3] == ["stopped", "neckline", "breakout"]
+    assert steps[3:] == ["lost", "undercut", "failed"]          # an intraday undercut first, then the close that ends the base
+    assert base.transition(None, base.state(_series(RALLY))) == []              # a first sight is not an event
+    assert base.transition(base.state(_series(RALLY)).memo(), base.state(_series(RALLY))) == []
+
+
+def test_grade_counts_only_the_core_tests():
+    quick = base.state(_series(np.r_[np.linspace(101, 108, 4), [104.5], np.linspace(106, 110, 3)]))
+    assert quick.stage == "right" and quick.test("time") is False and quick.test("retrace") is False
+    assert quick.grade == "weak" and quick.core <= 1
+    slow = _series(np.r_[np.linspace(101, 125, 14), np.linspace(124, 117, 6), np.linspace(118, 150, 30)])
+    st = base.state(slow)
+    assert st.test("time") and st.test("retrace") and st.core >= 2 and st.grade in ("solid", "mixed")
+    assert sum(1 for k, ok, _ in st.tests if k in base.CORE and ok) == st.core
+    assert all(len(v) == 3 for v in base.STUDY.values()) and base.STUDY["solid"][0] < base.STUDY["weak"][0]
+
+
+def test_signals_and_record_are_causal():
+    bars = _series(np.r_[BREAK, np.linspace(120, 92, 12), np.linspace(93, 130, 40)])
+    sig = base.signals(bars)
+    assert sig and sig[0]["fail42"] is True and sig[0]["won"] is False           # the first base failed
+    cut = sig[0]["t"] + 1
+    assert base.signals(bars.iloc[:cut])[0]["t"] == sig[0]["t"]                  # the same bar when later bars are unknown
+    rec = base.record(bars, grade=sig[0]["grade"])
+    assert rec is not None and rec.n >= 1 and rec.same_n >= 1
+
+
+def test_write_up_lists_tests_stage_and_void_levels():
+    st = base.state(_series(BREAK))
+    title, body = insight.base_alert("XYZ", st, "breakout", bars=_series(BREAK))
+    assert "右侧突破" in title and "颈线" in body and "真假检验" in body and "计入评级的 4 项" in body
+    assert "仅供参考的 6 项" in body and "作废条件" in body and "不是预测" in body
+    assert "股 ·" not in body                                                   # no holdings in the text
+    assert any("阶段" in x for x in insight.base_lines(st))
+
+
+def test_option_summary_and_volume_profile():
+    calls = pd.DataFrame({"strike": [100, 105, 110, 120], "openInterest": [10, 50, 400, 30], "volume": [5, 10, 100, 1],
+                          "impliedVolatility": [0.5, 0.45, 0.4, 0.42]})
+    puts = pd.DataFrame({"strike": [80, 90, 95, 100], "openInterest": [20, 600, 40, 10], "volume": [1, 200, 10, 5],
+                         "impliedVolatility": [0.6, 0.5, 0.48, 0.46]})
+    exp = f"{pd.Timestamp.now().normalize() + pd.Timedelta(days=20):%Y-%m-%d}"
+    d = depth.stock_options({exp: (calls, puts)}, 101.0)
+    assert d["walls"]["put"][0] == 90 and d["walls"]["call"][0] == 110
+    assert d["pc_oi"] == pytest.approx(670 / 490) and d["pc_vol"] == pytest.approx(216 / 116) and 0.4 < d["iv"] < 0.5
+    assert depth.stock_options({}, 100.0) == {}
+    idx = pd.date_range("2026-01-05 14:30", periods=200, freq="15min")
+    px = np.r_[np.full(120, 100.0), np.full(80, 110.0)]
+    bars = pd.DataFrame({"open": px, "high": px + 0.2, "low": px - 0.2, "close": px, "volume": np.r_[np.full(120, 300.0), np.full(80, 100.0)]}, index=idx)
+    prof = depth.volume_profile(bars, 105.0)
+    assert prof["poc"] == pytest.approx(100, abs=1) and prof["above"] == pytest.approx(8000 / 44000)
+    assert depth.volume_profile(bars.iloc[:10], 105.0) is None
+    lines = insight.depth_lines("XYZ", 105.0, profile=prof, options={**d, "ts": 0})
+    assert any("成交分布" in x for x in lines) and any("期权" in x for x in lines) and any("Level 2" in x for x in lines)
+
+
+def test_engine_logs_and_alerts_every_step_for_holdings(env, monkeypatch):
+    from stockdesk import headless, notify
+    from stockdesk.ui import render, theme as T
+    eng, market, store, _ = env
+    eng.cfg.set("alerts.base.enabled", True)
+    eng.cfg.set("alerts.bottoming.enabled", False)
+    idx = market.daily["SPY"].index
+
+    def put(sym, tail):
+        b = _series(tail)
+        b.index = idx[-len(b):]
+        market.daily[sym] = b
+
+    put("AAA", np.r_[RALLY, [106, 108, 110, 112, 117]])        # held: the last close is the first above the neckline
+    put("BBB", np.r_[RALLY, [104, 103, 102, 97]])              # held: the last close is under the low of its base
+    put("CCC", np.r_[RALLY, [106, 108, 110, 112, 117]])        # watched, not held: not tracked
+    monkeypatch.setattr(eng, "_final_close", lambda sym, now=None: (float(eng._daily[sym]["close"].iloc[-1]), eng._daily[sym].index[-1]))
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda s, subject, body, **k: sent.append((subject, body)))
+    eng.cfg.set("notify.email", {"enabled": True, "to": "me@example.com", "smtp_host": "h", "smtp_port": 587, "username": "bot@example.com"})
+    snap = eng.refresh(force=True)
+    assert set(snap.bases) == {"AAA", "BBB"}
+    assert snap.bases["AAA"].stage == "right" and snap.bases["AAA"].breakout_today
+    al = {a.id.split(":")[2]: a for a in snap.alerts if a.id.startswith("base:")}
+    assert set(al) == {"breakout", "failed"}
+    assert al["breakout"].symbol == "AAA" and al["breakout"].severity == "warn" and "真假检验" in al["breakout"].body
+    assert al["failed"].symbol == "BBB" and al["failed"].severity == "high" and "假筑底" in al["failed"].title
+    assert any(a.id.startswith("lvl:BBB:down:") for a in snap.alerts)                     # the left-side break of key levels too
+    past = [j for j in snap.base_log if j.get("past")]
+    assert {j["event"] for j in past} >= {"stopped", "neckline"} and all(j["date"] < f"{idx[-1]:%Y-%m-%d}" for j in past)
+    assert [j["event"] for j in snap.base_log if j["symbol"] == "BBB" and not j.get("past")][:1] == ["failed"]
+    assert len(sent) == 1 and "筑底失败" in sent[0][0] and "右侧突破" in sent[0][1]
+    assert "股 ·" not in sent[0][1] and "CCC" not in sent[0][1]                           # no holdings, nothing untracked
+    n = len(snap.base_log)
+    snap = eng.build_snapshot()
+    assert len(sent) == 1 and len(snap.base_log) == n                                     # one step per finished session
+    page = render.bases_html(snap, T.Palette())
+    assert "记录" in page and "AAA" in page and "怎么判断的" in page and "右侧" in page
+    lines = headless.base_lines(snap)
+    assert any("AAA" in x and "颈线" in x for x in lines) and any("●" in x for x in lines)
+    assert "【筑底跟踪】" in headless.digest(snap)[1]
+
+    eng.cfg.set("alerts.base.scope", "watchlist")
+    assert "CCC" in eng.build_snapshot().bases

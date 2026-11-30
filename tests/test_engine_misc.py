@@ -65,6 +65,7 @@ def env(tmp_path, monkeypatch):
     cfg.set("congress.enabled", False)            # no network in tests; tests/test_congress.py feeds it fixtures
     cfg.set("rates.enabled", False)               # no network in tests; tests/test_rates.py feeds it fixtures
     cfg.set("funds.enabled", False)               # no network in tests; tests/test_funds.py feeds it fixtures
+    cfg.set("alerts.base.enabled", False)         # the base tracker has its own engine test in tests/test_base.py
     market = FakeMarket(["AAA", "BBB", "CCC", "SPY"])
     store = Store(tmp_path / "data" / "t.sqlite")
     eng = Engine(cfg, store, Watchlist(wl_path, tmp_path / "none.yaml"), market)

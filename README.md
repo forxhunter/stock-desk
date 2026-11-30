@@ -29,6 +29,7 @@ English and Chinese interface · [中文说明](README.zh-CN.md)
 - Composite signal from trend, momentum, relative strength vs SPY, drawdown and volatility. Every component is listed with its numbers.
 - Seven rule backtests per ticker (next-day-open fills, costs, Wilson interval on the win rate, buy-and-hold next to it), including a range-trading rule that only switches on when the stock is actually moving sideways.
 - Volume-confirmed bottoming check: six price conditions and three volume conditions, each shown as pass or fail.
+- Base tracker for every holding: left-side decline, stop, basing, right-side breakout of the neckline, a breakout that is lost and a base that fails, each logged and alerted, with breaks of key levels on both sides. A base is graded by the four tests that separated real bases from false ones in a count of 2,114 breakouts on 104 US stocks (`scripts/study_base.py` reruns it); the textbook confirmations that made no difference are shown for reference only. Alerts carry depth data: volume at price from 15-minute bars, option walls and put / call ratios, short volume, short interest, insider trades and 13F changes, each with its delay.
 - Support zones, ATR stops, three independent position-size caps, and a portfolio optimiser (risk parity, minimum volatility, maximum Sharpe, mean-variance).
 
 **Unusual-activity scan, every 10 minutes**

@@ -831,3 +831,261 @@ def digest_lines(indices: dict, vix: dict | None = None) -> list[str]:
     if out and vix_text(vix):
         out.append("  " + vix_text(vix))
     return [tidy(x) for x in out]
+
+
+# ---- the base tracker: stage, true-or-false tests, depth data ------------------------------------------
+
+def _stage(key) -> str:
+    from .quant import base as qb
+    return qb.STAGES.get(key or "none", str(key))
+
+
+def _grade(key) -> str:
+    from .quant import base as qb
+    return qb.GRADES.get(key or "weak", str(key))
+
+
+def base_lines(b) -> list[str]:
+    """Where the stock is in the decline-and-recovery cycle, with the prices that define it."""
+    from .quant import base as qb
+    if b is None or not b.ok:
+        return [L("· 数据不足，无法判断筑底阶段。", "· Not enough data to judge the base.")]
+    px = b.close
+    out = [L(f"· 阶段：{b.label}（按 {b.asof:%m-%d} 收盘 {num(px)} 判断）", f"· Stage: {b.label} (judged on the close of {b.asof:%m-%d}, {num(px)})"),
+           L(f"· 这一轮下跌：高点 {num(b.peak)}（{b.peak_date:%m-%d}）→ 低点 {num(b.low)}（{b.low_date:%m-%d}），跌 {b.drop_pct:.0f}%；低点已守住 {b.age} 个交易日",
+             f"· This decline: peak {num(b.peak)} ({b.peak_date:%m-%d}) → low {num(b.low)} ({b.low_date:%m-%d}), down {b.drop_pct:.0f}%; the low has held for {b.age} session(s)")]
+    if b.stage == "none":
+        out.append(L(f"· 跌幅不到 {qb.DEFAULTS['min_drop_pct']:g}%（或不足 {qb.DEFAULTS['min_drop_atr']:g} 个 ATR），不算一轮需要筑底的下跌，只跟踪关键位的破位和突破",
+                     f"· The fall is under {qb.DEFAULTS['min_drop_pct']:g}% (or under {qb.DEFAULTS['min_drop_atr']:g} ATR): not a decline that needs a base; only breaks of key levels are tracked"))
+        return out
+    if b.neck == b.neck:
+        out.append(L(f"· 颈线（第一波反弹的高点）{num(b.neck)}（{b.neck_date:%m-%d}，距收盘 {gap(b.neck, px)}）；回踩低点 {num(b.retest)}（{b.retest_date:%m-%d}，"
+                     f"{'高于' if b.retest > b.low else '不高于'}这一轮低点）",
+                     f"· Neckline (high of the first rally) {num(b.neck)} ({b.neck_date:%m-%d}, {gap(b.neck, px)} from the close); retest low {num(b.retest)} ({b.retest_date:%m-%d}, "
+                     f"{'above' if b.retest > b.low else 'not above'} the low)"))
+    else:
+        out.append(L(f"· 还没有“反弹 ≥{qb.DEFAULTS['rally_atr']:g} 个 ATR 后回踩 ≥{qb.DEFAULTS['pull_atr']:g} 个 ATR”的结构，所以还没有颈线（ATR {num(b.atr)}）",
+                     f"· No rally of ≥{qb.DEFAULTS['rally_atr']:g} ATR followed by a pull-back of ≥{qb.DEFAULTS['pull_atr']:g} ATR yet, so there is no neckline (ATR {num(b.atr)})"))
+    if b.breakout_date is not None:
+        out.append(L(f"· {b.breakout_date:%m-%d} 收盘突破颈线", f"· Closed above the neckline on {b.breakout_date:%m-%d}"))
+    void = [L(f"收盘跌破这一轮低点 {num(b.low)}（{gap(b.low, px)}）= 筑底失败，重新计数", f"a close under the low {num(b.low)} ({gap(b.low, px)}) = the base has failed and the count starts again")]
+    if b.stage == "right":
+        void.insert(0, L(f"收盘跌破回踩低点 {num(b.retest)}（{gap(b.retest, px)}）= 突破失效，退回筑底中", f"a close under the retest low {num(b.retest)} ({gap(b.retest, px)}) = the breakout is lost, back to basing"))
+    out.append(L("· 作废条件：", "· Void when: ") + L("；", "; ").join(void))
+    return out
+
+
+def base_tests(b) -> list[str]:
+    """The four tests that count and the six shown for reference, each with its numbers, then the grade."""
+    from .quant import base as qb
+    if b is None or not b.ok or b.stage == "none":
+        return []
+    mark = lambda ok: "✓" if ok else "—" if ok is None else "✗"
+    sep = L("：", ": ")
+    out = [L("· 计入评级的 4 项（历史上能区分真假筑底）：", "· The four that count (they separated real bases from false ones in the past):")]
+    out += [f"  {mark(ok)} {qb.LABELS[k]}{sep}{d}" for k, ok, d in b.tests if k in qb.CORE]
+    f, w, n = qb.STUDY[b.grade]
+    fa, wa, na = qb.STUDY["all"]
+    out.append(L(f"· 评级：{b.core}/4 成立 → {b.grade_text}。历史上同一评级的 {n} 次突破里，{f * 100:.0f}% 在之后 42 个交易日内又收盘跌破了低点（全部突破平均 {fa * 100:.0f}%），"
+                 f"{w * 100:.0f}% 先涨到了 1.5 倍风险（全部平均 {wa * 100:.0f}%）。统计来自 104 只美股 2015–2026 年共 {na} 次突破，是过去的计数，不是预测",
+                 f"· Grade: {b.core}/4 hold → {b.grade_text}. Of the {n} past breakouts with this grade, {f * 100:.0f}% closed under the low again within 42 sessions "
+                 f"(all breakouts: {fa * 100:.0f}%) and {w * 100:.0f}% reached 1.5 x risk first (all: {wa * 100:.0f}%). Counted on 104 US stocks, 2015–2026, {na} breakouts; "
+                 "a count of the past, not a forecast"))
+    out.append(L("· 仅供参考的 6 项（常见说法，但在同一份统计里区分不出真假，不计入评级）：", "· Six for reference only (textbook confirmations that did not separate real from false in the same count):"))
+    out += [f"  {mark(ok)} {qb.LABELS[k]}{sep}{d}" for k, ok, d in b.tests if k in qb.AUX]
+    return out
+
+
+def base_record(symbol: str, b, rec) -> list[str]:
+    from .quant import base as qb
+    if rec is None or not rec.n:
+        return [L(f"· {symbol} 自己的历史里还没有可统计的同类突破。", f"· {symbol} has no earlier breakout of this kind to count.")]
+    out = [L(f"· {symbol} 自 {rec.since:%Y} 年以来从筑底突破颈线 {rec.n} 次（不含这次）" + ("；样本少，只作参考" if rec.n < 10 else "")
+             + (f"：{rec.failed * 100:.0f}% 在 42 个交易日内又跌破低点" if rec.failed is not None else "")
+             + (f"，之后 63 个交易日涨跌中位数 {rec.ret63 * 100:+.1f}%" if rec.ret63 is not None else ""),
+             f"· {symbol} has broken out of a base {rec.n} time(s) since {rec.since:%Y} (not counting this one)" + ("; a small sample" if rec.n < 10 else "")
+             + (f": {rec.failed * 100:.0f}% fell under the low again within 42 sessions" if rec.failed is not None else "")
+             + (f", median change after 63 sessions {rec.ret63 * 100:+.1f}%" if rec.ret63 is not None else ""))]
+    if rec.same_n and rec.same_failed is not None:
+        out.append(L(f"· 其中评级同为“{b.grade_text}”的 {rec.same_n} 次：{rec.same_failed * 100:.0f}% 失败", f"· Of those, {rec.same_n} had the same grade ({b.grade_text}): {rec.same_failed * 100:.0f}% failed"))
+    if rec.last:
+        out.append(L("· 最近几次：", "· The most recent: ") + _join(
+            L(f"{d:%Y-%m-%d}（{qb.GRADES[g]}，{'未满 42 日' if f is None else '失败' if f else '守住'}）",
+              f"{d:%Y-%m-%d} ({qb.GRADES[g]}, {'42 sessions not over' if f is None else 'failed' if f else 'held'})") for d, g, f in rec.last))
+    return out
+
+
+def depth_lines(symbol: str, price: float, *, profile: dict | None = None, options: dict | None = None, funds_rep: dict | None = None,
+                today=None, since=None) -> list[str]:
+    """Depth data for one stock, each line with what it is and how old it is. ``since`` = the date of the decline's low."""
+    from datetime import date as _date, datetime as _dt
+    from . import funds as fd
+    out = []
+    today = today or _date.today()
+    if profile:
+        nodes = L("、", ", ").join(f"{num(a)}–{num(b)}（{s * 100:.0f}%）" for a, b, s in profile["nodes"])
+        out.append(L(f"· 成交分布（15 分钟成交数据，近 {profile['days']} 个交易日，{profile['since']:%m-%d} 起）：成交最密集的价位 {num(profile['poc'])}（距现价 {gap(profile['poc'], price)}）；"
+                     f"成交量最大的三个价格带 {nodes}；{profile['above'] * 100:.0f}% 的成交在现价之上（这些筹码目前被套）",
+                     f"· Volume at price (15-minute bars, last {profile['days']} sessions, from {profile['since']:%m-%d}): heaviest price {num(profile['poc'])} ({gap(profile['poc'], price)} from the price); "
+                     f"three heaviest bands {nodes}; {profile['above'] * 100:.0f}% of the volume traded above the price (those holders are under water)"))
+    if options:
+        w = options.get("walls") or {}
+        bits = []
+        if w.get("put"):
+            bits.append(L(f"下方看跌持仓最集中 {num(w['put'][0])}（{w['put'][1] / 1e3:.1f}k 张，距现价 {gap(w['put'][0], price)}）", f"largest put open interest below {num(w['put'][0])} ({w['put'][1] / 1e3:.1f}k, {gap(w['put'][0], price)})"))
+        if w.get("call"):
+            bits.append(L(f"上方看涨持仓最集中 {num(w['call'][0])}（{w['call'][1] / 1e3:.1f}k 张，{gap(w['call'][0], price)}）", f"largest call open interest above {num(w['call'][0])} ({w['call'][1] / 1e3:.1f}k, {gap(w['call'][0], price)})"))
+        if options.get("pc_oi") is not None:
+            bits.append(L(f"看跌 / 看涨持仓比 {options['pc_oi']:.2f}", f"put / call open interest {options['pc_oi']:.2f}"))
+        if options.get("pc_vol") is not None:
+            bits.append(L(f"今日成交比 {options['pc_vol']:.2f}", f"today's put / call volume {options['pc_vol']:.2f}"))
+        if options.get("iv"):
+            bits.append(L(f"平值隐含波动率 {options['iv'] * 100:.0f}%（约每天 ±{options['iv'] * 100 / 15.87:.1f}%）", f"at-the-money implied volatility {options['iv'] * 100:.0f}% (about ±{options['iv'] * 100 / 15.87:.1f}% a day)"))
+        if bits:
+            at = f"{_dt.fromtimestamp(options['ts']):%m-%d %H:%M}" if options.get("ts") else ""
+            out.append(L(f"· 期权（最近 {len(options.get('expiries') or [])} 个到期日，Yahoo，{at} 读取；持仓量是前一交易日收盘的数）：", f"· Options (nearest {len(options.get('expiries') or [])} expiries, Yahoo, read {at}; open interest is the previous close's): ")
+                       + L("；", "; ").join(bits))
+    rep = funds_rep or {}
+    if symbol in (rep.get("shvol") or {}):
+        out.append("· " + fd.shvol_line(symbol, rep["shvol"][symbol], today))
+    if symbol in (rep.get("si") or {}):
+        out.append("· " + fd.si_line(symbol, rep["si"][symbol], today))
+    cut = f"{since:%Y-%m-%d}" if since is not None else ""
+    ins = [f for f in rep.get("insiders") or [] if f.get("symbol") == symbol and any(x["code"] in ("P", "S") for x in f.get("tx") or [])]
+    usd = lambda fs: sum(x["shares"] * x["price"] for f in fs for x in f["tx"] if x["code"] in ("P", "S"))
+    buys = [f for f in ins if f["tx"][0]["code"] == "P" and usd([f]) >= 50000]
+    sells = [f for f in ins if f["tx"][0]["code"] == "S" and not f.get("plan")]
+    if ins:
+        out.append(L(f"· 内部人（Form 4，近 30 天，交易后 2 个工作日内报送）：公开市场买入（≥5 万美元）{len(buys)} 笔共 ${usd(buys) / 1e6:,.2f}M，非计划卖出 {len(sells)} 笔共 ${usd(sells) / 1e6:,.1f}M",
+                     f"· Insiders (Form 4, last 30 days, filed within 2 business days): {len(buys)} open-market buy(s) of ≥$50k totalling ${usd(buys) / 1e6:,.2f}M, "
+                     f"{len(sells)} non-plan sale(s) totalling ${usd(sells) / 1e6:,.1f}M"))
+        for f in sorted(buys, key=lambda f: f["filed"], reverse=True)[:2]:
+            out.append("  " + fd.insider_line(symbol, f, today))
+    if symbol in (rep.get("f13") or {}):
+        out.append("· " + fd.f13_line(symbol, rep["f13"][symbol], today))
+    for h in rep.get("holders") or []:
+        if h.get("symbol") == symbol and (not cut or h["filed"] >= cut):
+            out.append("· " + fd.holder_line(symbol, h, today))
+    if not out:
+        out.append(L("· 这只股票没有可用的深度数据（期权、卖空、内部人和 13F 只覆盖美股）。", "· No depth data for this stock (options, short data, insiders and 13F cover US listings only)."))
+    out.append(L("· 说明：完整的逐笔挂单簿（Level 2）是交易所的付费数据，这里没有；以上都是公开数据，各有延迟，括号里写明了。",
+                 "· Note: the full order book (Level 2) is paid exchange data and is not here; the above is public data, each with the delay stated."))
+    return [tidy(x) for x in out]
+
+
+def base_title(event: str, s: str) -> str:
+    return {"failed": L(f"筑底失败（假筑底）：{s} 收盘跌破这一轮低点", f"Base failed (false base): {s} closed under the low"),
+            "resumed": L(f"止跌失败：{s} 再创新低", f"Stop failed: {s} at a new low"),
+            "undercut": L(f"{s} 刺破前低后收回", f"{s}: low undercut and reclaimed"),
+            "decline": L(f"左侧下跌：{s} 进入下跌观察", f"Left side: {s} decline under watch"),
+            "stopped": L(f"{s} 低点守住，进入止跌观察", f"{s}: the low holds, stop under watch"),
+            "neckline": L(f"{s} 颈线形成，进入筑底", f"{s}: neckline formed, basing"),
+            "breakout": L(f"右侧突破：{s} 收盘突破筑底颈线", f"Right side: {s} closed above the base neckline"),
+            "lost": L(f"突破失效：{s} 跌回并跌破回踩低点", f"Breakout lost: {s} back under the retest low")}[event]
+
+
+def base_first(symbol: str, b, event: str, prev: dict | None = None) -> str:
+    """The one-sentence summary of a step of the base tracker."""
+    from .quant import base as qb
+    px = b.close
+    old = float(prev["low"]) if prev and prev.get("low") is not None else float("nan")
+    was = str((prev or {}).get("low_date") or "")[5:]
+    if event == "failed":
+        return L(f"{symbol} {b.asof:%m-%d} 收盘 {num(px)}，跌破了此前筑底的低点 {num(old)}（{was}）。之前的阶段是“{_stage(prev.get('stage'))}”，评级“{_grade(prev.get('grade'))}”；"
+                 "这次筑底不成立，是一次假筑底，低点从今天重新计数。",
+                 f"{symbol} closed at {num(px)} on {b.asof:%m-%d}, under the low of the base it had been building, {num(old)} ({was}). The stage had been "
+                 f"'{_stage(prev.get('stage'))}', grade '{_grade(prev.get('grade'))}'; that base has failed (a false base) and the count starts again from today.")
+    if event == "resumed":
+        return L(f"{symbol} {b.asof:%m-%d} 收盘 {num(px)}，跌破了已守住几天的低点 {num(old)}（{was}），再创新低：还在左侧下跌，没有止跌。",
+                 f"{symbol} closed at {num(px)} on {b.asof:%m-%d}, under the low it had held for a few days, {num(old)} ({was}): still falling on the left side.")
+    if event == "undercut":
+        return L(f"{symbol} 盘中跌破前低 {num(old)} 到 {num(b.low)}，收盘 {num(px)} 收回到前低上方。低点下移，从今天重新计数；收盘没有跌破，所以不算筑底失败。",
+                 f"{symbol} traded under the earlier low {num(old)} down to {num(b.low)} and closed back above it at {num(px)}. The low moves down and the count restarts; "
+                 "with no close under it, the base is not counted as failed.")
+    if event == "decline":
+        return L(f"{symbol} 从高点 {num(b.peak)}（{b.peak_date:%m-%d}）跌到 {num(b.low)}，跌幅 {b.drop_pct:.0f}%，且最近 5 个交易日内还在创新低：处在左侧下跌阶段。",
+                 f"{symbol} has fallen {b.drop_pct:.0f}% from {num(b.peak)} ({b.peak_date:%m-%d}) to {num(b.low)} and made a new low within the last five sessions: left side, still falling.")
+    if event == "stopped":
+        return L(f"{symbol} 的低点 {num(b.low)}（{b.low_date:%m-%d}）已守住 {b.age} 个交易日，收盘 {num(px)}。只说明暂时不再创新低，还没有反弹-回踩的结构，不算筑底。",
+                 f"{symbol}'s low {num(b.low)} ({b.low_date:%m-%d}) has held for {b.age} sessions; close {num(px)}. It has only stopped making new lows: there is no rally-and-pull-back structure yet, so no base.")
+    if event == "neckline":
+        return L(f"{symbol} 从低点 {num(b.low)} 反弹到 {num(b.neck)} 后回踩到 {num(b.retest)}，颈线定在 {num(b.neck)}。收盘 {num(px)}，距颈线 {gap(b.neck, px)}；收盘站上颈线才算右侧突破。",
+                 f"{symbol} rallied from the low {num(b.low)} to {num(b.neck)} and pulled back to {num(b.retest)}: the neckline is {num(b.neck)}. Close {num(px)}, {gap(b.neck, px)} from it; "
+                 "only a close above the neckline counts as the right-side breakout.")
+    if event == "breakout":
+        f = qb.STUDY[b.grade][0]
+        return L(f"{symbol} {b.asof:%m-%d} 收盘 {num(px)}，突破筑底颈线 {num(b.neck)}（低点 {num(b.low)}，{b.low_date:%m-%d}）。真假检验 {b.core}/4 成立，评级“{b.grade_text}”："
+                 f"历史上同评级的突破有 {f * 100:.0f}% 在 42 个交易日内失败。",
+                 f"{symbol} closed at {num(px)} on {b.asof:%m-%d}, above the base neckline {num(b.neck)} (low {num(b.low)}, {b.low_date:%m-%d}). {b.core}/4 true-or-false tests hold, grade "
+                 f"'{b.grade_text}': {f * 100:.0f}% of past breakouts with this grade failed within 42 sessions.")
+    return L(f"{symbol} 突破颈线 {num(b.neck)} 后回落，{b.asof:%m-%d} 收盘 {num(px)} 跌破了回踩低点 {num(b.retest)}：这次突破失效，退回“筑底中”；这一轮低点 {num(b.low)} 还没有破。",
+             f"{symbol} fell back after breaking the neckline {num(b.neck)}: the close of {b.asof:%m-%d}, {num(px)}, is under the retest low {num(b.retest)}. The breakout is lost and the "
+             f"stage is back to basing; the low {num(b.low)} has not been broken.")
+
+
+def base_alert(symbol: str, b, event: str, *, prev: dict | None = None, rec=None, bars=None, price: float | None = None,
+               day_pct: float | None = None, analysis=None, indices: dict | None = None, vix: dict | None = None,
+               index_bars=None, usd: bool = True, depth: list[str] | None = None) -> tuple[str, str]:
+    """(title, body) for a step of the base tracker: decline, stop, neckline, breakout, breakout lost, failed base."""
+    out = [head("筑底阶段", "The base")] + base_lines(b)
+    tests = base_tests(b)
+    if tests and event in ("breakout", "neckline", "lost", "stopped"):
+        out += [head("真假检验", "True-or-false tests")] + tests
+    if event == "breakout":
+        out += [head(f"{symbol} 自己的历史", f"{symbol}'s own record")] + base_record(symbol, b, rec)
+    if depth:
+        out += [head("深度数据", "Depth data")] + depth
+    main = next(iter((indices or {}).values()), None)
+    pos = position_lines(symbol, bars, price if price is not None else b.close, day_pct=day_pct, analysis=analysis, index=main,
+                         index_bars=index_bars, usd=usd)
+    if pos:
+        out += [head(f"{symbol} 现在的位置", f"Where {symbol} stands now")] + pos
+    mk = market_lines(indices or {}, vix)
+    if mk:
+        out += [head("同一时间的大盘", "The market at the same time")] + mk
+    out.append(L("这是按固定公式判断的阶段变化（公式见 quant/base.py 顶部）和它在历史上的统计，不是预测，也不是买卖建议。",
+                 "This is a change of stage judged by fixed formulas (see the top of quant/base.py) with its historical count; not a prediction and not a recommendation."))
+    return tidy(base_title(event, symbol)), tidy(base_first(symbol, b, event, prev)) + "\n" + tidy("\n".join(out))
+
+
+def stock_break(symbol: str, st: kl.IndexState, direction: str, hits: list, *, b=None, hold: int = 10, bars=None,
+                day_pct: float | None = None, analysis=None, indices: dict | None = None, vix: dict | None = None,
+                index_bars=None, usd: bool = True, depth: list[str] | None = None, rng=None) -> tuple[str, str]:
+    """(title, body): a stock closed (or trades) through key levels: left-side breakdown or right-side breakout."""
+    down = direction == "down"
+    top = hits[0]
+    names = _join(label(x) for x in hits[:3])
+    when = L("盘中", "intraday") if st.live else L("收盘", "at the close")
+    title = (L(f"左侧破位：{symbol} {when}跌破{top.name}", f"Left side: {symbol} {'trades' if st.live else 'closed'} below {_the(top)}") if down
+             else L(f"右侧突破：{symbol} {when}站上{top.name}", f"Right side: {symbol} {'trades' if st.live else 'closed'} above {_the(top)}"))
+    if len(hits) > 1:
+        title += L(f" 等 {len(hits)} 个关键位", f" and {len(hits) - 1} more")
+    first = L(f"{symbol} {'现价' if st.live else '收盘'} {num(st.price)}（今日 {st.day_pct:+.2f}%），{'跌破' if down else '站上'}了 {names}。"
+              + ("今天还没收盘，以收盘为准。" if st.live else ""),
+              f"{symbol} {'is at' if st.live else 'closed at'} {num(st.price)} ({st.day_pct:+.2f}% today), {'below' if down else 'above'} {names}."
+              + (" The session is still open; the close decides." if st.live else ""))
+    out = [head("跌破的价位" if down else "突破的价位", "The levels broken" if down else "The levels taken")]
+    out += [_event_line(x, st, direction) for x in hits]
+    if rng is not None and rng.status in ("breakdown", "breakout_up"):
+        out.append(L(f"· 震荡区间：{rng.label}（支撑 {num(rng.support)} / 阻力 {num(rng.resistance)}）", f"· Trading range: {rng.label} (support {num(rng.support)} / resistance {num(rng.resistance)})"))
+    rec = st.records.get(f"{top.key}:{direction}")
+    if rec is not None and rec.n:
+        out += [head("历史上同样的事件之后", "After the same event in the past")] + _record_lines(top, rec, st, direction, hold)
+    nxt = next_levels(st, "down" if down else "up", 4)
+    if nxt:
+        out += [head("下一批关键位" if down else "上方的关键位", "The next levels below" if down else "The levels above")] + nxt
+    if b is not None and b.ok:
+        out += [head("筑底阶段", "The base")] + base_lines(b)
+        if not down and b.stage in ("basing", "right"):
+            out += base_tests(b)[:6]
+    if depth:
+        out += [head("深度数据", "Depth data")] + depth
+    main = next(iter((indices or {}).values()), None)
+    pos = position_lines(symbol, bars, st.price, day_pct=day_pct, analysis=analysis, index=main, index_bars=index_bars, usd=usd)
+    if pos:
+        out += [head(f"{symbol} 现在的位置", f"Where {symbol} stands now")] + pos
+    mk = market_lines(indices or {}, vix)
+    if mk:
+        out += [head("同一时间的大盘", "The market at the same time")] + mk
+    out.append(FOOT)
+    return tidy(title), tidy(first) + "\n" + tidy("\n".join(out))

@@ -116,6 +116,10 @@ class IndexState:
         return next((x for x in self.levels if x.key == key), None)
 
 
+def _n(x: float) -> str:
+    return f"{x:,.0f}" if abs(x) >= 2000 else f"{x:,.2f}"
+
+
 def _weight(kind: str, n: float) -> int:
     if kind == "ma":
         return 3 if n >= 200 else 2 if n >= 50 else 1
@@ -285,9 +289,9 @@ def state(symbol: str, bars: pd.DataFrame, cfg: dict | None = None, *, name: str
             zones = []
         for k, z in enumerate(zones):
             single = z.year_low and z.touches == 1
-            lv = Level(f"zone{z.low:.0f}", "zone",
-                       L(f"一年低点 {z.low:,.0f}", f"1-year low {z.low:,.0f}") if single
-                       else L(f"支撑区 {z.low:,.0f}–{z.high:,.0f}", f"support zone {z.low:,.0f}–{z.high:,.0f}"),
+            lv = Level(f"zone{z.low:.0f}" if z.low >= 2000 else f"zone{z.low:.2f}", "zone",
+                       L(f"一年低点 {_n(z.low)}", f"1-year low {_n(z.low)}") if single
+                       else L(f"支撑区 {_n(z.low)}–{_n(z.high)}", f"support zone {_n(z.low)}–{_n(z.high)}"),
                        float(z.low), 2, zone=z)
             st.levels.append(lv)
             if px < z.low:

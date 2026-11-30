@@ -67,6 +67,11 @@ def digest(snap: Snapshot, now: float | None = None) -> tuple[str, str]:
             if st.eligible:
                 out.append(L("    成立：", "    Met: ") + (L("、", ", ").join(st.passed) or L("无", "none")))
 
+    bl = base_lines(snap, now)
+    if bl:
+        out += ["", L("【筑底跟踪】（按已收盘的日线判断阶段；真假检验 4 项里成立 3 项以上的突破，历史上 20% 失败，0–1 项的 38%）",
+                      "[Base tracker] (stage judged on finished daily bars; breakouts with 3+ of the 4 tests failed 20% of the time in the past, those with 0-1 failed 38%)")] + bl
+
     if snap.plans:
         out += ["", L("【你的计划】（价位是你自己写的）", "[Your plans] (the levels are ones you wrote yourself)")]
         for p in snap.plans:
@@ -125,6 +130,27 @@ def digest(snap: Snapshot, now: float | None = None) -> tuple[str, str]:
     if bad:
         out += ["", L("【数据源问题】", "[Data source problems]")] + [f"  · {m}" for m in bad]
     return L(f"Stock Desk 每日信号 {day:%m-%d}", f"Stock Desk daily signals {day:%m-%d}"), "\n".join(out)
+
+
+def base_lines(snap: Snapshot, now: float | None = None) -> list[str]:
+    """One line per tracked stock (stage, low, neckline, grade), then the journal entries of the last two days."""
+    out = []
+    for sym, b in (getattr(snap, "bases", None) or {}).items():
+        line = L(f"  {sym}：{b.label}，收盘 {_px(b.close)}，这一轮低点 {_px(b.low)}（{b.low_date:%m-%d}，自高点 -{b.drop_pct:.0f}%）",
+                 f"  {sym}: {b.label}, close {_px(b.close)}, low of the decline {_px(b.low)} ({b.low_date:%m-%d}, -{b.drop_pct:.0f}% from the peak)")
+        if b.stage in ("basing", "right") and b.neck == b.neck:
+            line += L(f"，颈线 {_px(b.neck)}（{insight.gap(b.neck, b.close)}），真假检验 {b.core}/4 {b.grade_text}",
+                      f", neckline {_px(b.neck)} ({insight.gap(b.neck, b.close)}), tests {b.core}/4 {b.grade_text}")
+        st = (getattr(snap, "stock_levels", None) or {}).get(sym)
+        if st is not None and st.broken:
+            line += L("；今天跌破 ", "; below today: ") + L("、", ", ").join(x.name for x in st.broken[:2])
+        elif st is not None and st.reclaimed:
+            line += L("；今天站上 ", "; above today: ") + L("、", ", ").join(x.name for x in st.reclaimed[:2])
+        out.append(insight.tidy(line))
+    cut = datetime.fromtimestamp((now or time.time()) - 2 * 86400).strftime("%Y-%m-%d")
+    for j in [j for j in (getattr(snap, "base_log", None) or []) if str(j.get("date")) >= cut][-8:]:
+        out.append(f"    ● {j.get('date')} {j.get('title')}")
+    return out
 
 
 def funds_lines(rep: dict | None, watch: set[str]) -> list[str]:

@@ -79,3 +79,9 @@ class YahooAdapter(MarketDataAdapter):
         if not symbols:
             return {}
         return _split(self._dl(symbols, period="5d", interval="15m"), symbols, daily=False)
+
+    def intraday_long(self, symbols: list[str], period: str = "60d") -> dict[str, pd.DataFrame]:
+        """15-minute bars for as far back as Yahoo serves them (60 days): the basis of volume-at-price."""
+        if not symbols:
+            return {}
+        return _split(self._dl(symbols, period=period, interval="15m"), symbols, daily=False)
