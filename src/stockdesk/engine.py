@@ -32,6 +32,7 @@ from .quant import keylevels, optimizer, scenario, stopfall
 from .quant import range_trading as rt
 from .quant.analysis import Analysis, analyze
 from .quant.bottom import LABELS as bottom_labels
+from .quant.indicators import atr
 from .quant.bottom import BottomState, bottom_state
 from .quant.reference import RefState, compare
 from .quant.risk import Concentration, concentration
@@ -76,6 +77,7 @@ class TickerView:
 
 @dataclass
 class Snapshot:
+    fast: dict = field(default_factory=dict)       # today's fast checks near key levels: {"checks", "fetches", "limited"}
     ts: float = 0.0
     tickers: list[TickerView] = field(default_factory=list)
     total_value: float = 0.0
@@ -310,14 +312,7 @@ class Engine:
     def _load_market(self, symbols: list[str], force: bool = False) -> None:
         now = time.time()
         ttl = float(self.cfg.get("app.history_ttl_minutes", 30)) * 60
-        missing = [s for s in symbols if s not in self._daily]
-        for s in missing:  # warm start from the local cache
-            df = self.store.load_bars(s, "1d")
-            if not df.empty:
-                self._daily[s] = df
-            intr = self.store.load_bars(s, "15m")
-            if not intr.empty:
-                self._intraday[s] = intr
+        self._warm(symbols)
         if now < self._backoff_until and not force:
             self._market_msg = L("行情源限流中，暂用本地缓存", "Quote source is rate-limiting; using the local cache for now")
             return
@@ -350,12 +345,28 @@ class Engine:
             self._status["yahoo"] = ("ok", L("Yahoo 行情：正常", "Yahoo quotes: OK"))
         except RateLimited as e:
             self._backoff_until = now + 600
+            self._fast_limited(now)
             self._market_msg = L(f"{e}，10 分钟后重试，暂用本地缓存", f"{e}; retrying in 10 minutes, using the local cache for now")
             self._status["yahoo"] = ("error", self._market_msg)
         except AdapterError as e:
             self._market_msg = L(f"{e}，暂用本地缓存", f"{e}; using the local cache for now")
             self._status["yahoo"] = ("off", self._market_msg)
             log.warning("market data: %s", e)
+
+    def _warm(self, symbols: list[str]) -> None:
+        """Bars from the local cache for symbols not in memory yet; today's daily bar follows the cached intraday bars."""
+        for s in [s for s in symbols if s not in self._daily]:
+            df = self.store.load_bars(s, "1d")
+            if not df.empty:
+                self._daily[s] = df
+            intr = self.store.load_bars(s, "15m")
+            if not intr.empty:
+                self._intraday[s] = intr
+                if s in self._daily:
+                    try:
+                        self._daily[s] = self.merge_today(s, self._daily[s], intr)
+                    except Exception:
+                        log.exception("merging today's bar failed for %s", s)
 
     @staticmethod
     def exchange_tz(sym: str) -> str:
@@ -1136,6 +1147,16 @@ class Engine:
         self.watchlist.load()
         self.sync_brokers(force)
         positions = self.watchlist.merge_positions(self._broker_positions())
+        idx = self._index_symbols()
+        self._load_market(self._market_symbols(positions), force)
+        if idx:
+            self._load_long(list(idx))
+        self._load_profiles(self._base_symbols(positions))
+        snap = self.build_snapshot(positions)
+        return snap
+
+    def _market_symbols(self, positions: dict[str, Position]) -> list[str]:
+        """Every symbol a refresh needs bars for: the watchlist, the benchmark, currencies, home listings, indices."""
         symbols = self.watchlist.symbols()
         bench = self.cfg.get("app.benchmark", "SPY")
         fx = {self._fx_symbol(c) for c in self._currencies(positions).values() if c != "USD"}
@@ -1148,12 +1169,7 @@ class Engine:
         except Exception:
             log.exception("reading plans failed")
         idx = self._index_symbols()
-        self._load_market(sorted(set(symbols) | {bench} | fx | set(idx) | ({"^VIX"} if idx else set())), force)
-        if idx:
-            self._load_long(list(idx))
-        self._load_profiles(self._base_symbols(positions))
-        snap = self.build_snapshot(positions)
-        return snap
+        return sorted(set(symbols) | {bench} | fx | set(idx) | ({"^VIX"} if idx else set()))
 
     def build_snapshot(self, positions: dict[str, Position] | None = None) -> Snapshot:
         if positions is None:
@@ -1254,6 +1270,7 @@ class Engine:
         snap.odds = for_watchlist(self._odds, self.watchlist.symbols(),
                                   bool(cfg.get("research.polymarket.show_macro", True)))
         self._index_states(snap)
+        snap.fast = dict((self.store.get_meta("fast:stats", {}) or {}).get(time.strftime("%Y-%m-%d"), {}) or {})
         self._building = snap
         try:
             self._extra_alerts = (self._index_alerts(snap) + self._bases(snap, positions) + self._bottoming(snap) + self._plan_alerts(snap)
@@ -1388,20 +1405,32 @@ class Engine:
         syms += [str(x) for x in (c.get("symbols") or [])]
         return [x for x in dict.fromkeys(syms) if x and not x.startswith("^")]
 
-    def _load_profiles(self, symbols: list[str]) -> None:
+    def _load_profiles(self, symbols: list[str], fetch: bool = True) -> None:
         """60 days of 15-minute bars for the tracked stocks (volume at price), refreshed about once an hour."""
         c = self._base_cfg()
         if not symbols or not c.get("profile", True) or not hasattr(self.market, "intraday_long"):
             return
         now = time.time()
+        for s in symbols:                                   # a new process starts from the local cache
+            if s not in self._intr_long:
+                df = self.store.load_bars(s, "15m_long")
+                if not df.empty:
+                    self._intr_long[s] = df
+        if self._intr_long_at == 0:
+            age = self.store.meta_age("base:profile_at")
+            self._intr_long_at = now - age if age is not None else 0.0
         if now - self._intr_long_at < float(c.get("profile_minutes", 60)) * 60 and all(x in self._intr_long for x in symbols):
             return
-        if now < self._backoff_until:
+        if not fetch or now < self._backoff_until:
             return
         self._intr_long_at = now
         try:
             got = self._fetch("intraday_long", symbols)
             self._intr_long.update(got)
+            for s, df in got.items():
+                self.store.save_bars(s, "15m_long", df)
+            if got:
+                self.store.set_meta("base:profile_at", now)
         except AdapterError as e:
             log.info("volume profile bars unavailable: %s", e)
         except Exception:
@@ -1425,6 +1454,125 @@ class Engine:
             log.exception("depth lines failed for %s", sym)
             return []
 
+    @staticmethod
+    def _level_cfg(c: dict) -> dict:
+        return {"ma": list(c.get("ma") or [50, 200]), "lows": list(c.get("lows") or [20, 60]), "drawdowns": [], "momentum": [],
+                "zones": True, "high": 252, "min_hold": int(c.get("min_hold", 10))}
+
+    # ---- fast check: between two full runs, fresh prices for the stocks that sit next to a key level ----
+    def _fast_cfg(self) -> dict:
+        c = dict(self._base_cfg().get("fast") or {})
+        return {"enabled": bool(c.get("enabled", True)), "near_atr": float(c.get("near_atr", 0.5)),
+                "bar_minutes": float(c.get("bar_minutes", 45)), "backoff_minutes": float(c.get("backoff_minutes", 30))}
+
+    def _fast_count(self, what: str, now: float | None = None) -> None:
+        day = time.strftime("%Y-%m-%d", time.localtime(now or time.time()))
+        stats = dict(self.store.get_meta("fast:stats", {}) or {})
+        today = dict(stats.get(day) or {})
+        today[what] = int(today.get(what, 0)) + 1
+        stats[day] = today
+        self.store.set_meta("fast:stats", {k: stats[k] for k in sorted(stats)[-7:]})
+
+    def _fast_limited(self, now: float) -> None:
+        """The quote source refused a request: no fast checks for a while (the full runs go on as before)."""
+        try:
+            self.store.set_meta("fast:backoff", now + self._fast_cfg()["backoff_minutes"] * 60)
+            self._fast_count("limited", now)
+        except Exception:
+            log.exception("recording the rate limit failed")
+
+    def _cached_brokers(self) -> None:
+        """Positions as of the last broker sync, without calling any broker."""
+        for a in self._adapters():
+            cached = self.store.get_meta(f"broker:{a.name}")
+            if cached and a.name not in self._broker:
+                self._broker[a.name] = BrokerData(positions=[Position(**p) for p in cached.get("positions", [])],
+                                                  cash=cached.get("cash"), net_liquidation=cached.get("net_liquidation"))
+
+    def near_levels(self, positions: dict[str, Position] | None = None, now: float | None = None) -> dict[str, dict]:
+        """Tracked stocks whose market is trading and whose last price is within ``near_atr`` x ATR(14) of a key level.
+
+            trading:  the newest cached 15-minute bar started less than ``bar_minutes`` ago
+            near:     min over the key levels K of |price - K| <= near_atr x ATR(14)
+
+        A 10-minute move is about ATR x sqrt(10 / 390) = 0.16 ATR, so the default 0.5 ATR is three such moves:
+        a stock further away than that is very unlikely to cross the level before the next full run."""
+        f, c = self._fast_cfg(), self._base_cfg()
+        now = now or time.time()
+        kcfg = self._level_cfg(c)
+        out: dict[str, dict] = {}
+        for sym in self._base_symbols(positions):
+            bars, intr = self._daily.get(sym), self._intraday.get(sym)
+            if bars is None or len(bars) < 130 or intr is None or not len(intr):
+                continue
+            age = now - pd.Timestamp(intr.index[-1]).timestamp()
+            if not -3600 < age <= f["bar_minutes"] * 60:
+                continue
+            try:
+                bars = self.merge_today(sym, bars, intr)
+                st = keylevels.state(sym, bars, kcfg, name=sym, live=True)
+                a = float(atr(bars["high"], bars["low"], bars["close"]).iloc[-1])
+            except Exception:
+                log.exception("near-level check failed for %s", sym)
+                continue
+            if not st or not st.levels or not a > 0:
+                continue
+            lv = min(st.levels, key=lambda x: abs(x.value - st.price))
+            dist = abs(lv.value - st.price) / a
+            if dist <= f["near_atr"]:
+                out[sym] = {"price": st.price, "level": lv.name, "value": lv.value, "atr": dist}
+        return out
+
+    def fast_check(self, now: float | None = None) -> dict:
+        """One cheap pass between two full runs. Reads only the local cache to decide; asks the quote source for
+        fresh intraday bars of the stocks next to a key level, and only then rebuilds the alerts (and mails new ones).
+        Nothing is fetched when no stock is near a level, when its market is closed or after a rate limit."""
+        f, c = self._fast_cfg(), self._base_cfg()
+        res: dict = {"near": {}, "fetched": 0, "limited": False, "alerts": [], "snap": None}
+        if not f["enabled"] or not c.get("enabled", True) or not c.get("intraday", True):
+            return res
+        now = now or time.time()
+        if now < float(self.store.get_meta("fast:backoff", 0) or 0):
+            return res
+        self.watchlist.load()
+        self._cached_brokers()
+        positions = self.watchlist.merge_positions(self._broker_positions())
+        self._warm(self._market_symbols(positions))
+        near = res["near"] = self.near_levels(positions, now)
+        self._fast_count("checks", now)
+        if not near:
+            return res
+        try:
+            intr = self._fetch("intraday", sorted(near))
+        except RateLimited:
+            self._fast_limited(now)
+            res["limited"] = True
+            log.warning("fast check: the quote source is rate-limiting; pausing fast checks for %.0f minutes", f["backoff_minutes"])
+            return res
+        except AdapterError as e:
+            log.info("fast check: no quotes (%s)", e)
+            return res
+        self._fast_count("fetches", now)
+        for s, df in intr.items():
+            self._intraday[s] = df
+            self.store.save_bars(s, "15m", df)
+            if s in self._daily:
+                try:
+                    self._daily[s] = self.merge_today(s, self._daily[s], df)
+                except Exception:
+                    log.exception("merging today's bar failed for %s", s)
+        res["fetched"] = len(intr)
+        if not intr:
+            return res
+        idx = self._index_symbols()
+        if idx:
+            self._load_long(list(idx), fetch=False)
+        self._load_profiles(self._base_symbols(positions), fetch=False)
+        before = {a.id for a in self.store.load_alerts(include_hidden=True)}
+        snap = res["snap"] = self.build_snapshot(positions)
+        res["alerts"] = [a.id for a in snap.alerts if a.id not in before]
+        return res
+
     BASE_SEVERITY = {"failed": "high", "resumed": "warn", "decline": "warn", "breakout": "warn", "lost": "warn",
                      "undercut": "info", "stopped": "info", "neckline": "info"}
 
@@ -1439,8 +1587,7 @@ class Engine:
         journal = list(self.store.get_meta("base:log", []) or [])
         n_log = len(journal)
         known = {j.get("id") for j in journal[-200:]}
-        kcfg = {"ma": list(c.get("ma") or [50, 200]), "lows": list(c.get("lows") or [20, 60]), "drawdowns": [], "momentum": [],
-                "zones": True, "high": 252, "min_hold": int(c.get("min_hold", 10))}
+        kcfg = self._level_cfg(c)
         main = next(iter(snap.indices), None)
         out: list[Alert] = []
         for sym in self._base_symbols(positions):
@@ -1767,7 +1914,7 @@ class Engine:
         items = raw.items() if isinstance(raw, dict) else ((s, None) for s in raw)
         return {str(s): str(n) if n else keylevels.NAMES.get(str(s), str(s)) for s, n in items}
 
-    def _load_long(self, symbols: list[str]) -> None:
+    def _load_long(self, symbols: list[str], fetch: bool = True) -> None:
         """Decades of daily bars for the indices, for the record of earlier breaks; refreshed once a day."""
         for s in symbols:
             if s not in self._long:
@@ -1777,7 +1924,7 @@ class Engine:
         now = time.time()
         age = self.store.meta_age("index:long_at")
         fresh = age is not None and age < 20 * 3600
-        if (fresh and all(s in self._long for s in symbols)) or now < self._backoff_until or now - self._long_try < 600:
+        if (fresh and all(s in self._long for s in symbols)) or not fetch or now < self._backoff_until or now - self._long_try < 600:
             return
         self._long_try = now
         try:

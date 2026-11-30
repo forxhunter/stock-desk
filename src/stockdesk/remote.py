@@ -66,11 +66,17 @@ def push_code(s: dict, runner=subprocess.run) -> None:
         runner=runner)
 
 
-def cron_line(s: dict, minutes: int = 10) -> str:
+def cron_line(s: dict, minutes: int = 10, fast: bool = True) -> str:
+    """The cron entries: the full run every ``minutes``, and on the odd minutes the fast check, which fetches a price
+    only while a tracked stock sits next to a key level. Both take the same lock, so they never run together; the
+    full run waits for a fast check to finish, a fast check gives way to a full run."""
     d = f"$HOME/{s['dir']}"
     env = f"STOCKDESK_HOME={d} STOCKDESK_ROLE=remote STOCKDESK_SECRETS_FILE=$HOME/.config/stockdesk/secrets.json PYTHONPATH={d}/src"
-    return (f"*/{minutes} * * * * cd {d} && flock -n data/tick.lock env {env} .venv/bin/python -m stockdesk.headless tick "
-            f">> data/cron.log 2>&1 {MARK}")
+    run = f"env {env} .venv/bin/python -m stockdesk.headless"
+    out = f"*/{minutes} * * * * cd {d} && flock -w 100 data/tick.lock {run} tick >> data/cron.log 2>&1 {MARK}"
+    if fast:
+        out += f"\n1-59/2 * * * * cd {d} && flock -n data/tick.lock {run} fast >> data/fast.log 2>&1 {MARK}"
+    return out
 
 
 def sync_if_changed(cfg: dict | None, last: str | None, runner=subprocess.run) -> str | None:

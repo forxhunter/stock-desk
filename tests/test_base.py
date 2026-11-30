@@ -152,3 +152,64 @@ def test_engine_logs_and_alerts_every_step_for_holdings(env, monkeypatch):
 
     eng.cfg.set("alerts.base.scope", "watchlist")
     assert "CCC" in eng.build_snapshot().bases
+
+
+def test_fast_check_fetches_only_near_a_level_and_backs_off(env, monkeypatch):
+    from stockdesk import headless, notify, remote
+    from stockdesk.adapters.base import RateLimited
+    from stockdesk.engine import Engine
+    eng, market, store, _ = env
+    eng.cfg.set("alerts.base.enabled", True)
+    eng.cfg.set("alerts.bottoming.enabled", False)
+    final = lambda e: (lambda sym, now=None: (float(e._daily[sym]["close"].iloc[-1]), e._daily[sym].index[-1]))
+    monkeypatch.setattr(eng, "_final_close", final(eng))
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda s, subject, body, **k: sent.append((subject, body)))
+    eng.cfg.set("notify.email", {"enabled": True, "to": "me@example.com", "smtp_host": "h", "smtp_port": 587, "username": "bot@example.com"})
+    eng.refresh(force=True)                                    # the full run fills the local cache
+    before = {a.id for a in store.load_alerts(include_hidden=True)}
+    n_sent = len(sent)
+    asked = []
+    real = market.intraday
+    monkeypatch.setattr(market, "intraday", lambda symbols: asked.append(sorted(symbols)) or real(symbols))
+    open_now = (market.daily["AAA"].index[-1] + pd.Timedelta(hours=20, minutes=10)).timestamp()
+
+    def fresh():                                               # a new process: nothing in memory, no broker call
+        e = Engine(eng.cfg, store, eng.watchlist, market)
+        monkeypatch.setattr(e, "sync_brokers", lambda force=False: pytest.fail("the fast check must not call a broker"))
+        monkeypatch.setattr(e, "_final_close", final(e))
+        return e
+
+    eng.cfg.set("alerts.base.fast", {"near_atr": 0.0})
+    r = fresh().fast_check(open_now)
+    assert r["near"] == {} and r["fetched"] == 0 and asked == [] and r["snap"] is None      # far from every level: no request
+
+    eng.cfg.set("alerts.base.fast", {"near_atr": 1000.0})
+    e = fresh()
+    assert e.fast_check(open_now + 3 * 86400)["near"] == {} and asked == []                 # market not trading: no request
+    near = e.near_levels(e.watchlist.merge_positions([]), open_now)
+    assert set(near) == {"AAA", "BBB"} and all(v["atr"] >= 0 and v["level"] for v in near.values())   # held stocks only
+
+    crash = market.daily["BBB"].copy()                         # BBB falls through its key levels between two full runs
+    crash.iloc[-1, crash.columns.get_loc("close")] = float(crash["close"].min()) * 0.8
+    market.daily["BBB"] = crash
+    r = fresh().fast_check(open_now)
+    assert asked == [["AAA", "BBB"]] and r["fetched"] == 2                                  # one request, near stocks only
+    new = [a for a in r["alerts"] if a not in before]
+    assert any(a.startswith("lvl:BBB:down:") for a in new) and len(sent) == n_sent + 1      # raised and mailed at once
+    stats = store.get_meta("fast:stats")
+    assert sum(d.get("fetches", 0) for d in stats.values()) == 1 and r["snap"].fast.get("fetches") == 1
+
+    market.fail = RateLimited("limited")
+    r = fresh().fast_check(open_now)
+    assert r["limited"] and r["fetched"] == 0 and store.get_meta("fast:backoff") > open_now
+    market.fail = None
+    n = len(asked)
+    assert fresh().fast_check(open_now + 60)["near"] == {} and len(asked) == n               # paused after the rate limit
+    assert fresh().fast_check(open_now + 31 * 60)["fetched"] == 2                           # and back half an hour later
+    assert sum(d.get("limited", 0) for d in store.get_meta("fast:stats").values()) == 1
+    assert "快扫" in "\n".join(headless.base_lines(fresh().build_snapshot()))
+
+    lines = remote.cron_line(remote.settings({"host": "me@box", "dir": "sd"})).split("\n")
+    assert len(lines) == 2 and lines[1].startswith("1-59/2 ") and " fast " in lines[1] and "flock -n" in lines[1]
+    assert lines[0].startswith("*/10 ") and " tick " in lines[0] and all(x.endswith(remote.MARK) for x in lines)

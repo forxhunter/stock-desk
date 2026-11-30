@@ -32,7 +32,7 @@ def main() -> int:
                                 ".venv/bin/python -c 'import pandas, yfinance, scipy, yaml; print(\"依赖已装好\")'", timeout=900))
     line = remote.cron_line(s)
     remote.run(s["host"], f"( crontab -l 2>/dev/null | grep -v '{remote.MARK}$'; cat ) | crontab -", (line + "\n").encode())
-    print("cron 已设置：每 10 分钟跑一轮")
+    print("cron 已设置：每 10 分钟跑一轮；单数分钟做快扫（股价贴近关键位时才取价）")
     return 0
 
 

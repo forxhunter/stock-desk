@@ -150,6 +150,11 @@ def base_lines(snap: Snapshot, now: float | None = None) -> list[str]:
     cut = datetime.fromtimestamp((now or time.time()) - 2 * 86400).strftime("%Y-%m-%d")
     for j in [j for j in (getattr(snap, "base_log", None) or []) if str(j.get("date")) >= cut][-8:]:
         out.append(f"    ● {j.get('date')} {j.get('title')}")
+    fs = getattr(snap, "fast", None) or {}
+    if out and (fs.get("fetches") or fs.get("limited")):
+        out.append(L(f"  快扫（股价离关键位 0.5 个 ATR 以内时每 2 分钟取一次价）：今天取价 {fs.get('fetches', 0)} 次，被行情源限流 {fs.get('limited', 0)} 次",
+                     f"  Fast checks (a price every 2 minutes while a stock is within 0.5 ATR of a key level): {fs.get('fetches', 0)} "
+                     f"fetches today, rate-limited {fs.get('limited', 0)} times"))
     return out
 
 
@@ -230,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
             snap = tick()
             print(f"{datetime.now():%Y-%m-%d %H:%M} ok tickers={len(snap.tickers)} alerts={len(snap.alerts)} "
                   f"flow={len(snap.flow.items) if snap.flow else 0} mail={snap.sources.get('email', ('', '-'))[1]}")
+        elif cmd == "fast":                           # between two ticks: fresh prices for stocks next to a key level
+            r = Engine().fast_check()
+            if r["fetched"] or r["limited"]:
+                print(f"{datetime.now():%Y-%m-%d %H:%M} fast near={','.join(sorted(r['near']))} fetched={r['fetched']} "
+                      f"new={len(r['alerts'])}{' rate-limited' if r['limited'] else ''}")
         elif cmd == "digest":
             e = Engine()
             e.refresh(False)
