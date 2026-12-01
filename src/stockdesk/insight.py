@@ -886,11 +886,15 @@ def base_tests(b) -> list[str]:
     out += [f"  {mark(ok)} {qb.LABELS[k]}{sep}{d}" for k, ok, d in b.tests if k in qb.CORE]
     f, w, n = qb.STUDY[b.grade]
     fa, wa, na = qb.STUDY["all"]
-    out.append(L(f"· 评级：{b.core}/4 成立 → {b.grade_text}。历史上同一评级的 {n} 次突破里，{f * 100:.0f}% 在之后 42 个交易日内又收盘跌破了低点（全部突破平均 {fa * 100:.0f}%），"
+    out.append(L(f"· 评级：{b.core}/4 成立 → {b.grade_text}。历史上同一评级的 {n} 次突破里，{(1 - f) * 100:.0f}% 守住了低点，{f * 100:.0f}% 在之后 42 个交易日内又收盘跌破了低点（全部突破平均 {fa * 100:.0f}%），"
                  f"{w * 100:.0f}% 先涨到了 1.5 倍风险（全部平均 {wa * 100:.0f}%）。统计来自 104 只美股 2015–2026 年共 {na} 次突破，是过去的计数，不是预测",
-                 f"· Grade: {b.core}/4 hold → {b.grade_text}. Of the {n} past breakouts with this grade, {f * 100:.0f}% closed under the low again within 42 sessions "
-                 f"(all breakouts: {fa * 100:.0f}%) and {w * 100:.0f}% reached 1.5 x risk first (all: {wa * 100:.0f}%). Counted on 104 US stocks, 2015–2026, {na} breakouts; "
+                 f"· Grade: {b.core}/4 hold → {b.grade_text}. Of the {n} past breakouts with this grade, {(1 - f) * 100:.0f}% held their low and {f * 100:.0f}% closed under it again within 42 sessions "
+                 f"(all breakouts: {fa * 100:.0f}%); {w * 100:.0f}% reached 1.5 x risk first (all: {wa * 100:.0f}%). Counted on 104 US stocks, 2015–2026, {na} breakouts; "
                  "a count of the past, not a forecast"))
+    if b.grade == "weak":
+        out.append(L(f"· “证据不足”不等于假突破：同一份统计里，守住低点且 63 个交易日后涨幅超过 20% 的突破有 {qb.WEAK_AMONG_WINNERS * 100:.0f}% 当时是这个评级。评级只改变低点再破的概率",
+                     f"· 'Little evidence' does not mean a false breakout: in the same count, {qb.WEAK_AMONG_WINNERS * 100:.0f}% of the breakouts that held and were up more than 20% "
+                     "63 sessions later had this grade at the time. The grade only shifts the odds of the low being broken again"))
     out.append(L("· 仅供参考的 6 项（常见说法，但在同一份统计里区分不出真假，不计入评级）：", "· Six for reference only (textbook confirmations that did not separate real from false in the same count):"))
     out += [f"  {mark(ok)} {qb.LABELS[k]}{sep}{d}" for k, ok, d in b.tests if k in qb.AUX]
     return out
@@ -1015,9 +1019,9 @@ def base_first(symbol: str, b, event: str, prev: dict | None = None) -> str:
     if event == "breakout":
         f = qb.STUDY[b.grade][0]
         return L(f"{symbol} {b.asof:%m-%d} 收盘 {num(px)}，突破筑底颈线 {num(b.neck)}（低点 {num(b.low)}，{b.low_date:%m-%d}）。真假检验 {b.core}/4 成立，评级“{b.grade_text}”："
-                 f"历史上同评级的突破有 {f * 100:.0f}% 在 42 个交易日内失败。",
+                 f"历史上同评级的突破有 {(1 - f) * 100:.0f}% 守住了低点，{f * 100:.0f}% 在 42 个交易日内失败。",
                  f"{symbol} closed at {num(px)} on {b.asof:%m-%d}, above the base neckline {num(b.neck)} (low {num(b.low)}, {b.low_date:%m-%d}). {b.core}/4 true-or-false tests hold, grade "
-                 f"'{b.grade_text}': {f * 100:.0f}% of past breakouts with this grade failed within 42 sessions.")
+                 f"'{b.grade_text}': {(1 - f) * 100:.0f}% of past breakouts with this grade held their low, {f * 100:.0f}% failed within 42 sessions.")
     return L(f"{symbol} 突破颈线 {num(b.neck)} 后回落，{b.asof:%m-%d} 收盘 {num(px)} 跌破了回踩低点 {num(b.retest)}：这次突破失效，退回“筑底中”；这一轮低点 {num(b.low)} 还没有破。",
              f"{symbol} fell back after breaking the neckline {num(b.neck)}: the close of {b.asof:%m-%d}, {num(px)}, is under the retest low {num(b.retest)}. The breakout is lost and the "
              f"stage is back to basing; the low {num(b.low)} has not been broken.")

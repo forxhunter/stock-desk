@@ -142,7 +142,8 @@ def test_engine_reads_everything_and_raises_alerts(env, monkeypatch):
     assert al["shvol"].severity == "info" and al["13f"].severity == "info"
     html = render.funds_html(snap.funds, T.Palette(), {"AAA"})
     assert "期货仓位" in html and "Fund Seven" in html and "各数据的延迟" in html and "sec_contact" not in html
-    text = "\n".join(headless.digest(snap))
+    now = __import__("datetime").datetime(TODAY.year, TODAY.month, TODAY.day, 16).timestamp()       # filings count for a week
+    text = "\n".join(headless.digest(snap, now))
     assert "【对冲基金与大户】" in text and "对冲基金仓位：" in text and "Doe Jane" in text
 
     # a second scan within the schedule reads nothing again

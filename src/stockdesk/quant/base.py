@@ -41,7 +41,13 @@ year. These are the CORE tests and the only ones that count towards the grade:
 Grade (评级) of a base from the number of core tests that hold (figures: see ``STUDY``):
   solid  3 or 4        "较可靠"
   mixed  2             "证据一半"
-  weak   0 or 1        "疑似假筑底 / 反抽"
+  weak   0 or 1        "证据不足"
+The weak grade is not a verdict: 62 % of the weak breakouts held their low, and of the breakouts that held and
+were up 20 % or more 63 bars later, 40 % had been graded weak (47 % of all breakouts are). The grade shifts the
+odds of the low being broken again; it must not be used to skip a breakout, and every breakout is alerted
+whatever its grade. Re-check of 2026-12 with the thresholds unchanged, on the 424 breakouts from 2024-12 on:
+solid failed 22 %, weak 39 % (before that: 20 % / 38 %); "time" and "retrace" kept a clear gap (15 and 20
+points), "supply" and "trend" kept their 10 points but two years are too few to tell that from chance.
 "risk" in ``STUDY`` is C - L(t*) on the breakout bar. One solid base in five still failed, and the solid
 grade failed less often than the weak one in each of the twelve years. Two cautions: part of the gap is
 mechanical (a base that has already risen far is further from its low), and the thresholds were chosen on
@@ -80,7 +86,8 @@ AUX = ("retest", "volume", "accum", "diverge", "rs", "market")
 TESTS = CORE + AUX
 # what followed the breakouts in the study, by grade: (share that failed within 42 bars, share that reached +1.5 x risk first, n)
 STUDY = {"all": (0.30, 0.51, 2114), "solid": (0.20, 0.56, 799), "mixed": (0.27, 0.54, 312), "weak": (0.38, 0.47, 1003)}
-GRADES = {"solid": L("较可靠", "solid"), "mixed": L("证据一半", "mixed"), "weak": L("疑似假筑底（反抽）", "weak: looks like a rebound")}
+GRADES = {"solid": L("较可靠", "solid"), "mixed": L("证据一半", "mixed"), "weak": L("证据不足", "weak: little evidence")}
+WEAK_AMONG_WINNERS = 0.40      # share graded weak among the breakouts that held and were up 20 % or more 63 bars later
 LABELS = {"time": L("时间够长", "Enough time"), "retest": L("缩量回踩不破", "Light-volume retest holds"),
           "retrace": L("反弹幅度够", "Rebound large enough"), "trend": L("长期趋势向上", "Long trend up"),
           "volume": L("放量突破", "Breakout on volume"), "accum": L("涨时量大于跌时量", "More volume on up days"),

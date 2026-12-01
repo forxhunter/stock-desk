@@ -1089,9 +1089,9 @@ def bases_html(snap, pal: T.Palette) -> str:
         L("作废：收盘跌破这一轮低点 = 筑底失败（假筑底），重新计数；突破后收盘跌破回踩低点 = 突破失效，要重新收盘站上颈线才算再次突破。",
           "Void: a close under the low = the base has failed (a false base) and the count restarts; after a breakout, a close under the retest low = the breakout is lost until a new close above the neckline."),
         L(f"真假检验的依据：对 104 只美股 2015–2026 年的 {n_a} 次筑底突破逐一统计，平均 {f_a * 100:.0f}% 在 42 个交易日内又跌破低点。计入评级的 4 项里成立 3 项以上（较可靠，{n_s} 次）失败 {f_s * 100:.0f}%，"
-          f"只成立 0–1 项（疑似假筑底，{n_w} 次）失败 {f_w * 100:.0f}%，12 年里每一年都是前者更低。放量突破、缩量回踩、RSI 底背离、涨跌日量比在同一份统计里失败率几乎没有差别，所以只列出来供参考。",
+          f"只成立 0–1 项（证据不足，{n_w} 次）失败 {f_w * 100:.0f}%、守住 {(1 - f_w) * 100:.0f}%，12 年里每一年都是前者更低。评级低不等于假突破：后来大涨（63 个交易日涨 20% 以上）的突破里有 {qb.WEAK_AMONG_WINNERS * 100:.0f}% 当时是“证据不足”。放量突破、缩量回踩、RSI 底背离、涨跌日量比在同一份统计里失败率几乎没有差别，所以只列出来供参考。",
           f"Basis of the tests: every one of {n_a} breakouts from a base on 104 US stocks, 2015–2026, was counted; {f_a * 100:.0f}% fell under the low again within 42 sessions. With 3 or 4 of the four "
-          f"counting tests (solid, n = {n_s}) {f_s * 100:.0f}% failed; with 0 or 1 (weak, n = {n_w}) {f_w * 100:.0f}% failed, and solid was lower in each of the twelve years. Breakout volume, a light-volume "
+          f"counting tests (solid, n = {n_s}) {f_s * 100:.0f}% failed; with 0 or 1 (weak, n = {n_w}) {f_w * 100:.0f}% failed and {(1 - f_w) * 100:.0f}% held, and solid was lower in each of the twelve years. A weak grade is not a false breakout: {qb.WEAK_AMONG_WINNERS * 100:.0f}% of the breakouts that later rose 20% or more in 63 sessions were graded weak. Breakout volume, a light-volume "
           "retest, RSI divergence and the up / down volume ratio made almost no difference in the same count, so they are listed for reference only."),
         L("局限：样本是今天的大公司（已经退市的不在内），门槛也是在这份样本上定的；评级只说明“低点再被跌破”的比例，不预测能涨多少。较可靠的筑底仍有五分之一失败。",
           "Limits: the sample is today's large companies (delisted ones are missing) and the thresholds were set on it; the grade speaks only to how often the low was broken again, not to how far "

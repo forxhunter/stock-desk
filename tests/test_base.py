@@ -213,3 +213,11 @@ def test_fast_check_fetches_only_near_a_level_and_backs_off(env, monkeypatch):
     lines = remote.cron_line(remote.settings({"host": "me@box", "dir": "sd"})).split("\n")
     assert len(lines) == 2 and lines[1].startswith("1-59/2 ") and " fast " in lines[1] and "flock -n" in lines[1]
     assert lines[0].startswith("*/10 ") and " tick " in lines[0] and all(x.endswith(remote.MARK) for x in lines)
+
+
+def test_weak_grade_is_named_little_evidence_and_shows_how_often_it_held():
+    b = base.state(_series(np.r_[np.linspace(101, 108, 4), np.linspace(107, 103, 3), np.linspace(104, 110, 3)]))
+    assert b.stage == "right" and b.grade == "weak" and b.grade_text == "证据不足"
+    text = "\n".join(insight.base_tests(b))
+    assert "62% 守住了低点" in text and "38%" in text and "不等于假突破" in text and "疑似假筑底" not in text
+    assert "62% 守住了低点" in insight.base_first("AAA", b, "breakout", None)

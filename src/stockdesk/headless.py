@@ -69,8 +69,8 @@ def digest(snap: Snapshot, now: float | None = None) -> tuple[str, str]:
 
     bl = base_lines(snap, now)
     if bl:
-        out += ["", L("【筑底跟踪】（按已收盘的日线判断阶段；真假检验 4 项里成立 3 项以上的突破，历史上 20% 失败，0–1 项的 38%）",
-                      "[Base tracker] (stage judged on finished daily bars; breakouts with 3+ of the 4 tests failed 20% of the time in the past, those with 0-1 failed 38%)")] + bl
+        out += ["", L("【筑底跟踪】（按已收盘的日线判断阶段；真假检验 4 项里成立 3 项以上的突破，历史上 20% 失败，0–1 项的 38% 失败、62% 守住）",
+                      "[Base tracker] (stage judged on finished daily bars; breakouts with 3+ of the 4 tests failed 20% of the time in the past, those with 0-1 failed 38% and held 62%)")] + bl
 
     if snap.plans:
         out += ["", L("【你的计划】（价位是你自己写的）", "[Your plans] (the levels are ones you wrote yourself)")]
@@ -117,7 +117,7 @@ def digest(snap: Snapshot, now: float | None = None) -> tuple[str, str]:
         out += ["", L("【议员交易】（近两天披露；只列评级偏准以上的议员，或涉及你自选的）",
                       "[Congress trades] (disclosed in the last two days; only members rated fairly accurate or better, or trades in your watchlist)")] + cg
 
-    fl = funds_lines(getattr(snap, "funds", None), {v.symbol for v in snap.tickers})
+    fl = funds_lines(getattr(snap, "funds", None), {v.symbol for v in snap.tickers}, now)
     if fl:
         out += ["", L("【对冲基金与大户】（公开记录，每条都注明数据截至哪天、晚了几天）",
                       "[Hedge funds and large holders] (public records; each line says how old it is)")] + fl
@@ -158,7 +158,7 @@ def base_lines(snap: Snapshot, now: float | None = None) -> list[str]:
     return out
 
 
-def funds_lines(rep: dict | None, watch: set[str]) -> list[str]:
+def funds_lines(rep: dict | None, watch: set[str], now: float | None = None) -> list[str]:
     from datetime import date as _date, timedelta
     from . import funds
     if not rep:
@@ -169,7 +169,7 @@ def funds_lines(rep: dict | None, watch: set[str]) -> list[str]:
             out.append(f"  · {funds.si_line(s, rep['si'][s])}")
         if s in (rep.get("shvol") or {}):
             out.append(f"  · {funds.shvol_line(s, rep['shvol'][s])}")
-    cut = (_date.today() - timedelta(days=7)).isoformat()
+    cut = ((_date.fromtimestamp(now) if now else _date.today()) - timedelta(days=7)).isoformat()
     for f in rep.get("insiders") or []:
         if f["filed"] >= cut and (line := funds.insider_line(f["symbol"], f)):
             out.append(f"  · {line}")
