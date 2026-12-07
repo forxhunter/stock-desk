@@ -28,6 +28,7 @@ from .config import Config
 from .i18n import L
 from .models import Alert, BrokerData, MarketOdds, NewsItem, Position, Trade
 from .quant import base as qbase
+from .quant import gaps as qgaps
 from .quant import keylevels, optimizer, scenario, stopfall
 from .quant import range_trading as rt
 from .quant.analysis import Analysis, analyze
@@ -118,6 +119,7 @@ class Snapshot:
     stock_levels: dict[str, keylevels.IndexState] = field(default_factory=dict)   # symbol -> key levels and today's breaks
     base_log: list[dict] = field(default_factory=list)            # journal of stage changes and breaks, newest last
     stock_depth: dict[str, list[str]] = field(default_factory=dict)   # symbol -> depth-data lines
+    stock_gaps: dict[str, list[str]] = field(default_factory=dict)    # symbol -> the overnight gap of the latest session
 
     def get(self, symbol: str) -> TickerView | None:
         return next((t for t in self.tickers if t.symbol == symbol), None)
@@ -1619,6 +1621,19 @@ class Engine:
             snap.bases[sym] = b
             lines = self._depth_lines(sym, price, b.low_date)
             snap.stock_depth[sym] = lines
+            gl, gb = [], ""
+            gc = dict(c.get("gap") or {})
+            if gc.get("enabled", True):
+                try:                                  # the latest session's open against the previous close: known from the open on
+                    key = ("gap", sym, bars.index[-1], len(bars), float(bars["close"].iloc[-1]))
+                    g = self._base_cache.get(key)
+                    if g is None:
+                        g = self._base_cache[key] = qgaps.state(bars, gc)
+                    gl, gb = insight.gap_lines(g, live), insight.gap_brief(g)
+                except Exception:
+                    log.exception("overnight gap failed for %s", sym)
+            if gl:
+                snap.stock_gaps[sym] = gl
             prev = memo.get(sym)
             asof = f"{b.asof:%Y-%m-%d}"
             if prev is None:                  # first sight of this stock: log the steps of the last sessions, without alerts
@@ -1647,8 +1662,8 @@ class Engine:
                     aid = f"base:{sym}:{ev}:{b.asof:%Y%m%d}"
                     try:
                         rec = qbase.record(fin, bench["close"] if usd and bench is not None else None, c, grade=b.grade) if ev == "breakout" else None
-                        title, body = insight.base_alert(sym, b, ev, prev=prev, rec=rec, price=price, depth=lines, **common)
-                        short = brief.base_event(sym, b, ev, insight.base_first(sym, b, ev, prev))
+                        title, body = insight.base_alert(sym, b, ev, prev=prev, rec=rec, price=price, depth=lines, gaps=gl, **common)
+                        short = brief.base_event(sym, b, ev, insight.base_first(sym, b, ev, prev), gb)
                     except Exception:
                         log.exception("base write-up failed for %s", sym)
                         continue
@@ -1682,8 +1697,8 @@ class Engine:
                 sev = ("info" if top < 2 else "warn" if (direction == "up" or live or top < 3) else "high")
                 aid = f"lvl:{sym}:{direction}:{st.asof:%Y%m%d}"
                 try:
-                    title, body = insight.stock_break(sym, st, direction, hits, b=b, hold=kcfg["min_hold"], depth=lines, rng=rng, **common)
-                    short = brief.stock_break(sym, st, direction, hits, b)
+                    title, body = insight.stock_break(sym, st, direction, hits, b=b, hold=kcfg["min_hold"], depth=lines, rng=rng, gaps=gl, **common)
+                    short = brief.stock_break(sym, st, direction, hits, b, gb)
                 except Exception:
                     log.exception("stock break write-up failed for %s", sym)
                     continue

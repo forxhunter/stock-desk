@@ -122,9 +122,9 @@ def _core_marks(b) -> str:
     return L("、", ", ").join(f"{'✓' if ok else '—' if ok is None else '✗'}{qb.LABELS[k]}" for k, ok, _ in b.tests if k in qb.CORE)
 
 
-def base_event(sym: str, b, event: str, first: str) -> list[str]:
+def base_event(sym: str, b, event: str, first: str, gap_line: str = "") -> list[str]:
     """A step of the base tracker: the summary sentence, the tests that count, where it is void."""
-    out = [first]
+    out = [first] + ([gap_line] if gap_line else [])
     if event in ("breakout", "neckline", "lost", "stopped") and b.stage != "none":
         out.append(L(f"真假检验 {b.core}/4：{_core_marks(b)}", f"True-or-false tests {b.core}/4: {_core_marks(b)}"))
     if event in ("breakout", "neckline", "stopped", "lost", "undercut"):
@@ -137,7 +137,7 @@ def base_event(sym: str, b, event: str, first: str) -> list[str]:
     return out
 
 
-def stock_break(sym: str, st, direction: str, hits: list, b=None) -> list[str]:
+def stock_break(sym: str, st, direction: str, hits: list, b=None, gap_line: str = "") -> list[str]:
     """A stock through key levels: the levels, what the top one usually led to, the base stage."""
     from .insight import label
     down = direction == "down"
@@ -152,6 +152,8 @@ def stock_break(sym: str, st, direction: str, hits: list, b=None) -> list[str]:
     nxt = (st.below() if down else st.above())[:1]
     if nxt:
         out.append(L(f"{'下一个关键位' if down else '上方下一个关键位'}：{label(nxt[0])}（{gap(nxt[0].value, st.price)}）", f"Next level {'below' if down else 'above'}: {label(nxt[0])} ({gap(nxt[0].value, st.price)})"))
+    if gap_line:
+        out.insert(1, gap_line)
     if st.live:
         out.append(L("状态：盘中，未收盘确认", "Status: intraday, not confirmed by a close"))
     return out

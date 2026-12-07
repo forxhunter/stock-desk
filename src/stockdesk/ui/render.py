@@ -1063,8 +1063,9 @@ def bases_html(snap, pal: T.Palette) -> str:
         out.append(f'<p style="margin:2px 0 2px 10px;"><span style="color:{T.SUB};">{esc(str(j.get("date")))}</span>　{_span(esc(tag), col, True)}　{esc(str(j.get("title")))}'
                    f'<span style="color:{T.SUB};">{esc(price_text)}</span></p>')
 
-    out.append(_h(L("逐只明细", "Each stock"), L("阶段、真假检验、深度数据", "stage, tests, depth data")))
+    out.append(_h(L("逐只明细", "Each stock"), L("阶段、真假检验、隔夜跳空、深度数据", "stage, tests, overnight gap, depth data")))
     depth = getattr(snap, "stock_depth", None) or {}
+    gaps = getattr(snap, "stock_gaps", None) or {}
     for sym, b in bases.items():
         out.append(f'<p style="margin:12px 0 2px 0; font-weight:bold;">{esc(sym)}　{_span(esc(b.label), stage_col[b.stage], True)}</p>')
         for x in insight.base_lines(b):
@@ -1076,11 +1077,17 @@ def bases_html(snap, pal: T.Palette) -> str:
                 out.append(para(x, col, 10 if x.startswith("·") else 24))
         elif b.stage == "falling":
             out.append(para(L("· 还在创新低，真假检验要等低点守住 5 个交易日以后才有意义。", "· Still making new lows; the tests only mean something once the low has held five sessions."), T.SUB))
+        for x in (gaps.get(sym) or [])[:-1]:              # the last line (how to read a gap) is said once, below
+            out.append(para(insight.tidy(x).replace("· ", L("· 隔夜跳空：", "· Overnight gap: "), 1) if x is gaps[sym][0] else insight.tidy(x), T.SUB, 10))
         for x in depth.get(sym) or []:
             out.append(para(x, T.SUB, 10 if x.startswith("·") else 24))
 
     out.append(_h(L("怎么判断的", "How it is judged")))
     for x in (
+        L("隔夜跳空 = 开盘价 ÷ 前一交易日收盘价 − 1，包含盘后、夜盘、盘前的全部变动，和这只股票自己近 5 年的跳空比大小。它说明隔夜这一段有多不寻常，不说明当天往哪边走："
+          "104 只美股 2015–2026 年的统计里，不论跳空大小，当天反向走的都在 51%–53%，接近抛硬币。",
+          "Overnight gap = open ÷ previous close − 1: everything from after-hours, the night session and pre-market, ranked against this stock's own gaps of the last five years. "
+          "It says how unusual the overnight move is, not which way the session goes: on 104 US stocks, 2015–2026, the session moved against the gap in 51–53 % of the cases whatever its size."),
         L("低点 = 最近 60 个交易日的最低价；高点 = 低点之前 120 个交易日的最高价。跌幅 ≥15% 且 ≥4 个 ATR 才算一轮需要筑底的下跌。",
           "Low = the lowest low of the last 60 sessions; peak = the highest high of the 120 sessions before it. Only a fall of ≥15 % and ≥4 ATR counts as a decline that needs a base."),
         L("左侧·仍在下跌：最近 5 个交易日内创过新低。止跌观察：低点守住 5 天以上，但还没有“反弹 ≥1.5 ATR 再回踩 ≥1 ATR”。筑底中：有了反弹高点（颈线）和回踩低点。右侧突破：收盘站上颈线。",

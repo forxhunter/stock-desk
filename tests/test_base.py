@@ -141,6 +141,7 @@ def test_engine_logs_and_alerts_every_step_for_holdings(env, monkeypatch):
     assert [j["event"] for j in snap.base_log if j["symbol"] == "BBB" and not j.get("past")][:1] == ["failed"]
     assert len(sent) == 1 and "筑底失败" in sent[0][0] and "右侧突破" in sent[0][1]
     assert "股 ·" not in sent[0][1] and "CCC" not in sent[0][1]                           # no holdings, nothing untracked
+    assert "隔夜跳空" in al["breakout"].body and set(snap.stock_gaps) == {"AAA", "BBB"}
     n = len(snap.base_log)
     snap = eng.build_snapshot()
     assert len(sent) == 1 and len(snap.base_log) == n                                     # one step per finished session
@@ -173,6 +174,9 @@ def test_fast_check_fetches_only_near_a_level_and_backs_off(env, monkeypatch):
     real = market.intraday
     monkeypatch.setattr(market, "intraday", lambda symbols: asked.append(sorted(symbols)) or real(symbols))
     open_now = (market.daily["AAA"].index[-1] + pd.Timedelta(hours=20, minutes=10)).timestamp()
+    import time as _time                                       # the bars end on the last business day: "today" is that day here
+    real_strftime = _time.strftime
+    monkeypatch.setattr("stockdesk.engine.time.strftime", lambda fmt, *t: real_strftime(fmt, *(t or (_time.localtime(open_now),))))
 
     def fresh():                                               # a new process: nothing in memory, no broker call
         e = Engine(eng.cfg, store, eng.watchlist, market)
@@ -221,3 +225,43 @@ def test_weak_grade_is_named_little_evidence_and_shows_how_often_it_held():
     text = "\n".join(insight.base_tests(b))
     assert "62% 守住了低点" in text and "38%" in text and "不等于假突破" in text and "疑似假筑底" not in text
     assert "62% 守住了低点" in insight.base_first("AAA", b, "breakout", None)
+
+
+def _gap_bars(last_gap, n=400, seed=5):
+    """Sessions that open ±0.5 % or so from the previous close; every tenth gaps up 4 % and then falls back 3 %."""
+    rng = np.random.default_rng(seed)
+    close, rows = 100.0, []
+    for i in range(n):
+        big = i % 10 == 0
+        g = 0.04 if big else rng.normal(0, 0.004)
+        if i == n - 1:
+            g = last_gap
+        o = close * (1 + g)
+        c = o * (1 - 0.03 if big else 1 + rng.normal(0, 0.003))
+        rows.append((o, max(o, c) * 1.001, min(o, c) * 0.999, c, 1e6))
+        close = c
+    return pd.DataFrame(rows, columns=["open", "high", "low", "close", "volume"], index=pd.bdate_range("2024-01-02", periods=n))
+
+
+def test_overnight_gap_is_ranked_against_the_stocks_own_gaps():
+    from stockdesk.quant import gaps
+    bars = _gap_bars(0.05)
+    g = gaps.state(bars)
+    assert g.ok and g.gap == pytest.approx(0.05) and g.rank == 1.0 and g.notable and g.n_hist == 398
+    assert g.prev_close == pytest.approx(float(bars["close"].iloc[-2])) and g.open == pytest.approx(float(bars["open"].iloc[-1]))
+    assert g.n == 39 and g.reversed == 1.0 and g.day_median == pytest.approx(-0.03) and g.worst == pytest.approx(-0.03)
+    assert g.fill == 0.0 and not g.filled                         # a 3 % fall after a 4 % gap never reached the previous close
+    text = "\n".join(insight.gap_lines(g))
+    assert "+5.00%" in text and "100% 的跳空都大" in text and "39 次" in text and "100% 当天反向走" in text and "抛硬币" in text
+    assert "+5.0%" in insight.gap_brief(g)
+
+    small = gaps.state(_gap_bars(0.001))
+    assert small.ok and not small.notable and insight.gap_brief(small) == ""
+    assert len(insight.gap_lines(small)) == 3 and "同方向" not in "\n".join(insight.gap_lines(small))
+    down = gaps.state(_gap_bars(-0.05))
+    assert down.notable and down.n < 8 and down.reversed is None and "太少" in "\n".join(insight.gap_lines(down))
+    calm = bars.copy()                                             # a fund that hardly moves: its largest gap is still nothing
+    calm["open"] = calm["close"].shift(1).fillna(calm["close"]) * (1 + np.where(np.arange(len(calm)) == len(calm) - 1, 0.0005, 0.0001))
+    assert gaps.state(calm).rank == 1.0 and not gaps.state(calm).notable
+    assert gaps.state(bars.iloc[:50]).ok is False and insight.gap_lines(gaps.state(None)) == []
+    assert gaps.state(bars.iloc[:-1]).gap != g.gap                 # causal: the last session only

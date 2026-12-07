@@ -1029,7 +1029,7 @@ def base_first(symbol: str, b, event: str, prev: dict | None = None) -> str:
 
 def base_alert(symbol: str, b, event: str, *, prev: dict | None = None, rec=None, bars=None, price: float | None = None,
                day_pct: float | None = None, analysis=None, indices: dict | None = None, vix: dict | None = None,
-               index_bars=None, usd: bool = True, depth: list[str] | None = None) -> tuple[str, str]:
+               index_bars=None, usd: bool = True, depth: list[str] | None = None, gaps: list[str] | None = None) -> tuple[str, str]:
     """(title, body) for a step of the base tracker: decline, stop, neckline, breakout, breakout lost, failed base."""
     out = [head("筑底阶段", "The base")] + base_lines(b)
     tests = base_tests(b)
@@ -1037,6 +1037,8 @@ def base_alert(symbol: str, b, event: str, *, prev: dict | None = None, rec=None
         out += [head("真假检验", "True-or-false tests")] + tests
     if event == "breakout":
         out += [head(f"{symbol} 自己的历史", f"{symbol}'s own record")] + base_record(symbol, b, rec)
+    if gaps:
+        out += [head("隔夜跳空", "Overnight gap")] + gaps
     if depth:
         out += [head("深度数据", "Depth data")] + depth
     main = next(iter((indices or {}).values()), None)
@@ -1054,7 +1056,7 @@ def base_alert(symbol: str, b, event: str, *, prev: dict | None = None, rec=None
 
 def stock_break(symbol: str, st: kl.IndexState, direction: str, hits: list, *, b=None, hold: int = 10, bars=None,
                 day_pct: float | None = None, analysis=None, indices: dict | None = None, vix: dict | None = None,
-                index_bars=None, usd: bool = True, depth: list[str] | None = None, rng=None) -> tuple[str, str]:
+                index_bars=None, usd: bool = True, depth: list[str] | None = None, rng=None, gaps: list[str] | None = None) -> tuple[str, str]:
     """(title, body): a stock closed (or trades) through key levels: left-side breakdown or right-side breakout."""
     down = direction == "down"
     top = hits[0]
@@ -1082,6 +1084,8 @@ def stock_break(symbol: str, st: kl.IndexState, direction: str, hits: list, *, b
         out += [head("筑底阶段", "The base")] + base_lines(b)
         if not down and b.stage in ("basing", "right"):
             out += base_tests(b)[:6]
+    if gaps:
+        out += [head("隔夜跳空", "Overnight gap")] + gaps
     if depth:
         out += [head("深度数据", "Depth data")] + depth
     main = next(iter((indices or {}).values()), None)
@@ -1093,3 +1097,46 @@ def stock_break(symbol: str, st: kl.IndexState, direction: str, hits: list, *, b
         out += [head("同一时间的大盘", "The market at the same time")] + mk
     out.append(FOOT)
     return tidy(title), tidy(first) + "\n" + tidy("\n".join(out))
+
+
+def gap_lines(g, live: bool = False) -> list[str]:
+    """The overnight gap of the latest session against the stock's own gaps (quant/gaps.py). Empty when there is no history."""
+    from .quant import gaps as qg
+    if g is None or not g.ok:
+        return []
+    side = L("高开" if g.gap > 0 else "低开" if g.gap < 0 else "平开", "up" if g.gap > 0 else "down" if g.gap < 0 else "flat")
+    out = [L(f"· {g.date:%m-%d} 开盘 {num(g.open)}，较前一交易日收盘 {num(g.prev_close)} {side} {g.gap * 100:+.2f}%；"
+             f"比这只股票近 {g.n_hist} 个交易日里 {g.rank * 100:.0f}% 的跳空都大（它的跳空中位数是 {g.typical * 100:.2f}%）",
+             f"· Open of {g.date:%m-%d} {num(g.open)}, {g.gap * 100:+.2f}% against the previous close {num(g.prev_close)} (gap {side}); "
+             f"larger than {g.rank * 100:.0f}% of this stock's gaps over the last {g.n_hist} sessions (its median gap is {g.typical * 100:.2f}%)")]
+    now = L("开盘后到现在" if live else "当天开盘到收盘", "since the open" if live else "open to close that day")
+    if live:
+        fill = (L("已经回到前收盘价（补上了缺口）", "it has traded back to the previous close (gap filled)") if g.filled
+                else L("还没有回到前收盘价", "it has not traded back to the previous close"))
+    else:
+        fill = (L("当天回到过前收盘价（补上了缺口）", "it traded back to the previous close (gap filled)") if g.filled
+                else L("当天没有回到前收盘价", "it did not trade back to the previous close"))
+    if g.gap != 0:
+        out.append(L(f"· {now} {g.day * 100:+.2f}%，{fill}", f"· {now.capitalize()} {g.day * 100:+.2f}%; {fill}"))
+    if g.notable and g.day_median is not None:
+        out.append(L(f"· 它历史上同方向、至少这么大的跳空有 {g.n} 次：当天开盘到收盘的中位数 {g.day_median * 100:+.2f}%，{g.reversed * 100:.0f}% 当天反向走，"
+                     f"{g.fill * 100:.0f}% 当天回到过前收盘价；顺着跳空方向走得最远的一次是 {g.worst * 100:+.1f}%",
+                     f"· Its {g.n} earlier gaps on the same side and at least this large: median open-to-close {g.day_median * 100:+.2f}%, the session moved against the gap "
+                     f"in {g.reversed * 100:.0f}%, traded back to the previous close in {g.fill * 100:.0f}%; the furthest it went on in the direction of the gap was {g.worst * 100:+.1f}%"))
+    elif g.notable:
+        out.append(L(f"· 它历史上同方向、至少这么大的跳空只有 {g.n} 次，太少，不作统计", f"· Only {g.n} earlier gaps on the same side were at least this large: too few to count"))
+    lo, hi = qg.STUDY["against"]
+    out.append(L(f"· 怎么读：跳空的大小说明隔夜这一段有多不寻常，不说明当天往哪边走。104 只美股 2015–2026 年的统计里，不论跳空大小，当天反向走的都是 {lo * 100:.0f}%–{hi * 100:.0f}%，"
+                 "接近抛硬币。跳空包含盘后、夜盘和盘前的全部变动；夜盘成交少，其中的价格不一定能在开盘后成交",
+                 f"· How to read it: the size of a gap says how unusual the overnight move is, not which way the session goes. On 104 US stocks, 2015–2026, the session moved against "
+                 f"the gap in {lo * 100:.0f}–{hi * 100:.0f}% of the cases whatever its size: close to a coin toss. A gap holds everything from after-hours, the night session and pre-market; "
+                 "the night session is thin, and its prices need not trade after the open"))
+    return out
+
+
+def gap_brief(g) -> str:
+    """One line for the short mail, only for a gap that is large for this stock."""
+    if g is None or not g.ok or not g.notable:
+        return ""
+    return L(f"隔夜跳空 {g.gap * 100:+.1f}%，比它 {g.rank * 100:.0f}% 的跳空都大" + (f"；同类 {g.n} 次里 {g.reversed * 100:.0f}% 当天反向" if g.reversed is not None else ""),
+             f"Overnight gap {g.gap * 100:+.1f}%, larger than {g.rank * 100:.0f}% of its gaps" + (f"; the session reversed in {g.reversed * 100:.0f}% of {g.n} like cases" if g.reversed is not None else ""))
