@@ -556,11 +556,20 @@ class App(QObject):
         self.menu.addAction(L("立即刷新", "Refresh now"), lambda: self.sig_refresh.emit(True))
         self.menu.addAction(L("添加自选股…", "Add to watchlist…"), self.add_dialog)
         self.menu.addSeparator()
-        self.menu.addAction(L("每日简报…", "Daily briefing…"), lambda: self.open_hub("briefing"))
-        self.menu.addAction(L("组合优化…", "Portfolio optimisation…"), lambda: self.open_hub("portfolio"))
-        self.menu.addAction(L("行为提醒…", "Behaviour alerts…"), lambda: self.open_hub("alerts"))
+        self.menu.addAction(L("总览…", "Overview…"), lambda: self.open_hub("overview"))
+        self.menu.addAction(L("提醒…", "Alerts…"), lambda: self.open_hub("alerts"))
         self.menu.addAction(L("交易前检查…", "Pre-trade check…"), lambda: self.open_hub("pretrade"))
-        self.menu.addAction(L("资讯 · 预测市场…", "News · prediction markets…"), lambda: self.open_hub("research"))
+        from .hub import PAGES, SECTIONS, TITLES
+        more = self.menu.addMenu(L("分析中心的其他页", "Other hub pages"))
+        more.setStyleSheet(T.MENU_QSS)
+        last = None
+        for key, sec in PAGES:
+            if key in ("overview", "alerts", "pretrade", "sources"):
+                continue
+            if last is not None and sec != last:
+                more.addSeparator()
+            last = sec
+            more.addAction(TITLES[key].replace("&", "&&") + "…", lambda key=key: self.open_hub(key))
         self.menu.addAction(L("数据源与设置…", "Sources && settings…"), lambda: self.open_hub("sources"))
         self.menu.addSeparator()
         self.act_private = QAction(L("隐藏关键数据（持仓 / 金额 / 盈亏）", "Hide key data (positions / amounts / P&L)"), self.menu, checkable=True, checked=T.PRIVATE)
@@ -716,7 +725,7 @@ class App(QObject):
                               f"Stock Desk (read-only)\nValue {T.money(snap.total_value)}  Today {T.money(snap.day_pnl, True)}"))
         fresh = [a for a in snap.new_alerts if a.severity in ("warn", "high")]
         if fresh and self.shots_dir is None:
-            title = fresh[0].title if len(fresh) == 1 else L(f"{len(fresh)} 条新的行为提醒", f"{len(fresh)} new behaviour alerts")
+            title = fresh[0].title if len(fresh) == 1 else L(f"{len(fresh)} 条新提醒", f"{len(fresh)} new alerts")
             body = fresh[0].body.split("\n")[0][:180] if len(fresh) == 1 else L("；", "; ").join(a.title for a in fresh[:4])
             self.tray.showMessage(title, body, QSystemTrayIcon.Warning, 12000)
 
@@ -750,11 +759,12 @@ class App(QObject):
             self.hub.flow_scan_requested.connect(self.sig_flow)
             self.hub.settings_saved.connect(self._settings_saved)
             self.hub.plan_edit_requested.connect(self.half_year_plan_dialog)
+            self.hub.detail_requested.connect(self.open_detail)
             if self.snap is not None:
                 self.hub.set_snapshot(self.snap)
         return self.hub
 
-    def open_hub(self, tab: str = "briefing") -> None:
+    def open_hub(self, tab: str = "overview") -> None:
         self._ensure_hub().show_tab(tab)
 
     def _on_pretrade(self, result) -> None:
@@ -842,7 +852,7 @@ class App(QObject):
             steps.append(lambda: self.open_detail(sym))
             steps.append(lambda: self.details[sym].grab().save(str(out / "detail.png")))
             steps.append(lambda: self.details[sym].close())
-        for tab in ("briefing", "portfolio", "alerts", "research", "flow", "congress", "playbook", "sources"):
+        for tab in ("overview", "alerts", "briefing", "bases", "portfolio", "flow", "playbook", "research", "funds", "congress", "sources"):
             steps.append(lambda tab=tab: self.open_hub(tab))
             steps.append(lambda tab=tab: self.hub.grab().save(str(out / f"hub_{tab}.png")))
         if sym:

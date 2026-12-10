@@ -8,6 +8,8 @@ English and Chinese interface · [中文说明](README.zh-CN.md)
 
 ![Desktop widget: positions, day change, stop-to-target progress, composite signal](assets/en/widget.png)
 
+![Overview: the indices against their key levels, the alerts that need a look, every holding with its stage and plan](assets/en/overview.png)
+
 ![Unusual-activity scan: Polymarket large bets and unusual option volume, each with the rule it tripped](assets/en/scan.png)
 
 ![Ticker detail: chart, signal breakdown, risk levels, backtests](assets/en/detail.png)
@@ -23,6 +25,7 @@ English and Chinese interface · [中文说明](README.zh-CN.md)
 - Translucent, frameless widget that docks to a screen edge and tucks away. Per ticker: price, day change, position, unrealised P&L, sparkline, progress between your stop and target.
 - Privacy button: hides quantities, cost and P&L when someone is looking at your screen.
 - Click a ticker for candles with SMA / Bollinger / RSI / MACD, your own buys and sells, and the reasoning behind the signal.
+- Analysis hub with a side bar in the order it is used. *Today*: an overview (the indices against their nearest key levels, the alerts of the last 36 hours that need a look, every holding with its stage and the distance to the levels of your plan) and the alert inbox (one row per alert, by day, narrowed by category, the full write-up on a click). Then *My holdings*, *Market* and *Setup*. Long pages keep their detail folded until you open it.
 
 **Signals you can check**
 

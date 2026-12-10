@@ -109,6 +109,12 @@ QTabWidget::pane {{ border: none; border-top: 1px solid {LINE}; }}
 QTabBar::tab {{ background: transparent; color: {SUB}; padding: 9px 18px; border: none; font-size: 10.5pt; }}
 QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {BLUE}; }}
 QTabBar::tab:hover {{ color: {TEXT}; }}
+QListWidget#nav {{ background: #0e1015; color: {SUB}; border: none; border-right: 1px solid {LINE}; padding: 8px 8px; outline: 0;
+  font-size: 10.5pt; }}
+QListWidget#nav::item {{ padding: 0 12px; border-radius: 6px; }}
+QListWidget#nav::item:hover {{ background: #1c202b; }}
+QListWidget#nav::item:selected {{ background: #24364f; color: {TEXT}; }}
+QListWidget#nav::item:disabled {{ background: transparent; padding: 10px 12px 0 12px; }}
 QPushButton {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; padding: 6px 14px; }}
 QPushButton:hover {{ background: #232836; border-color: #3a4152; }}
 QPushButton:checked {{ background: #24364f; border-color: {BLUE}; }}

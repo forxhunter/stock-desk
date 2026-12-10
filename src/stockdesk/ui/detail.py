@@ -238,10 +238,10 @@ class DetailWindow(QWidget):
             if lv:
                 ap = "≈" if lv["approx"] else ""
                 hline(lv["exit"], T.AMBER, L(f"计划·底线{ap}", f"Plan: floor{ap}"), Qt.DashDotLine)
-                for x in lv["reduce"]:
-                    hline(x, T.BLUE, L(f"计划·减仓{ap}", f"Plan: trim{ap}"), Qt.DashDotLine)
-                for x in lv["buy"]:
-                    hline(x, T.BLUE, L(f"计划·买入{ap}", f"Plan: buy{ap}"), Qt.DashDotLine)
+                for level in lv["reduce"]:
+                    hline(level, T.BLUE, L(f"计划·减仓{ap}", f"Plan: trim{ap}"), Qt.DashDotLine)
+                for level in lv["buy"]:
+                    hline(level, T.BLUE, L(f"计划·买入{ap}", f"Plan: buy{ap}"), Qt.DashDotLine)
                 hline(lv["target"], T.AMBER, L(f"计划·目标{ap}", f"Plan: target{ap}"), Qt.DashDotLine)
 
         # the user's own executions

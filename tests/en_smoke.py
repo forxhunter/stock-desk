@@ -121,7 +121,13 @@ def main() -> int:
     eng.scan_congress()
     snap = eng.refresh(force=True)
     pal = T.Palette("red")
+    from stockdesk.ui import hub as hub_mod
     texts = {"sources": render.sources_html(snap), "alerts": render.alerts_html(snap.alerts, snap),
+             "overview": render.overview_html(snap, pal), "inbox": render.alerts_html(snap.alerts, snap, 7, set(), "all"),
+             "inbox_open": render.alerts_html(snap.alerts, snap, 7, {"a:" + a.id for a in snap.alerts} | {"alerts:older"}, "holdings"),
+             "bases_folded": render.bases_html(snap, pal, set()), "flow_folded": render.flow_html(snap.flow, pal, None, set()),
+             "briefing_folded": render.briefing_html(snap.briefing, pal, snap.refs, snap.plans, snap.bottoms, set()),
+             "side_bar": " | ".join(list(hub_mod.TITLES.values()) + list(hub_mod.SECTIONS.values())),
              "briefing": render.briefing_html(snap.briefing, pal, snap.refs, snap.plans, snap.bottoms),
              "research": render.research_html(snap.news, snap.odds), "flow": render.flow_html(snap.flow, pal),
              "flow_off": render.flow_html(None, pal), "private": render.private_html("x"),

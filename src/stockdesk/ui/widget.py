@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QHBoxLayout, QLabe
 
 from ..engine import Snapshot, TickerView
 from ..i18n import L
+from . import render
 from . import theme as T
 from . import win11
 
@@ -337,7 +338,7 @@ class DeskWidget(QWidget):
         self.collapsed = False
         self.snap: Snapshot | None = None
         self._rows: list[TickerRow] = []
-        self._ctx: list[tuple[str, str]] = []
+        self._ctx: list[tuple[str, str, str]] = []       # (text, colour, hub page it opens)
         self._ctx_i = 0
         self._drag: QPoint | None = None
         self.list_h: int | None = None        # height of the ticker list chosen by the user (None = automatic)
@@ -375,8 +376,8 @@ class DeskWidget(QWidget):
         self.btn_refresh = IconButton(T.ICON["refresh"], L("立即刷新", "Refresh now"))
         self.btn_add = IconButton(T.ICON["add"], L("添加自选股", "Add to watchlist"))
         self.btn_eye = IconButton(T.ICON["eye_off" if T.PRIVATE else "eye"], L("隐藏 / 显示关键数据（持仓、金额、盈亏）", "Hide / show key data (positions, amounts, P&L)"))
-        self.btn_bell = IconButton(T.ICON["bell"], L("行为提醒", "Behaviour alerts"))
-        self.btn_hub = IconButton(T.ICON["hub"], L("分析中心：组合优化 / 行为提醒 / 交易前检查 / 资讯 / 数据源", "Analysis hub: portfolio optimisation / behaviour alerts / pre-trade check / news / sources"))
+        self.btn_bell = IconButton(T.ICON["bell"], L("提醒（数字 = 近 24 小时中、高级别的条数）", "Alerts (the number = medium and high alerts of the last 24 hours)"))
+        self.btn_hub = IconButton(T.ICON["hub"], L("分析中心：总览 / 提醒 / 简报 / 筑底跟踪 / 异动 / 设置", "Analysis hub: overview / alerts / briefing / base tracker / scan / settings"))
         self.btn_fold = IconButton(T.ICON["up"], L("折叠 / 展开", "Fold / unfold"))
         self.btn_close = IconButton(T.ICON["close"], L("隐藏（在 Pipeline Hub 里再点一次 Stock Desk 即可显示；右键小组件可退出）", "Hide (click Stock Desk again in Pipeline Hub to show it; right-click the widget to quit)"))
         head.addWidget(title)
@@ -413,8 +414,8 @@ class DeskWidget(QWidget):
         self.ctx.setFont(T.font(8))
         self.ctx.setStyleSheet(f"color:{T.TEXT}; background:rgba(255,255,255,14); border-radius:6px; padding:5px 9px;")
         self.ctx.setCursor(Qt.PointingHandCursor)
-        self.ctx.setToolTip(L("预测市场概率与研究文章（背景信息）。点击查看全部。", "Prediction-market odds and research articles (background). Click to see all."))
-        self.ctx.mousePressEvent = lambda e: self.hub_requested.emit("research")
+        self.ctx.setToolTip(L("最新的提醒、预测市场概率与研究文章，轮流显示。点击打开对应的页面。", "The latest alerts, prediction-market odds and research articles in turn. Click to open the page."))
+        self.ctx.mousePressEvent = lambda e: self.hub_requested.emit(self._ctx[self._ctx_i % len(self._ctx)][2] if self._ctx else "research")
         self.ctx.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         root.addWidget(self.ctx)
         self.status = QLabel(L("正在加载行情…", "Loading quotes…"))
@@ -426,7 +427,7 @@ class DeskWidget(QWidget):
         self.btn_refresh.clicked.connect(self.refresh_requested)
         self.btn_add.clicked.connect(self.add_requested)
         self.btn_bell.clicked.connect(lambda: self.hub_requested.emit("alerts"))
-        self.btn_hub.clicked.connect(lambda: self.hub_requested.emit("briefing"))
+        self.btn_hub.clicked.connect(lambda: self.hub_requested.emit("overview"))
         self.btn_eye.clicked.connect(self.privacy_toggled)
         self.btn_fold.clicked.connect(self.toggle_collapsed)
         self.btn_close.clicked.connect(self.hide)
@@ -678,18 +679,20 @@ class DeskWidget(QWidget):
         self.badge.setText(badge)
         self._style_badge(T.AMBER if snap.mode in (L("演示", "Demo"), L("券商离线", "Broker offline")) else T.GREEN)
         self.badge.setToolTip("\n".join([tip] + [m for _, m in snap.sources.values()]).strip())
-        self.btn_bell.set_badge(len(snap.alerts))
+        fresh = render.fresh_alerts(snap.alerts)
+        self.btn_bell.set_badge(len(fresh))
 
-        ctx: list[tuple[str, str]] = []
+        ctx: list[tuple[str, str, str]] = []
         for o in snap.odds[:8]:
             d = "" if o.change_1w is None or abs(o.change_1w) < 0.0005 else \
                 f" {'▲' if o.change_1w > 0 else '▼'}{abs(o.change_1w)*100:.0f}"
-            ctx.append((L(f"预测市场 {o.prob*100:.0f}%{d}　{o.question}", f"Prediction market {o.prob*100:.0f}%{d}  {o.question}"), T.TEXT))
+            ctx.append((L(f"预测市场 {o.prob*100:.0f}%{d}　{o.question}", f"Prediction market {o.prob*100:.0f}%{d}  {o.question}"), T.TEXT, "research"))
         for n in snap.news[:4]:
             tag = f"[{','.join(n.tickers[:3])}] " if n.tickers else ""
-            ctx.append((f"SemiAnalysis　{tag}{n.title}", T.TEXT))
-        for a in snap.alerts[:3]:
-            ctx.insert(0, (L(f"行为提醒　{a.title}", f"Behaviour alert  {a.title}"), T.AMBER))
+            ctx.append((f"SemiAnalysis　{tag}{n.title}", T.TEXT, "research"))
+        top = sorted(fresh, key=lambda a: (render.alert_category(a) == "flow", a.severity != "high", -a.created))[:3]
+        for a in reversed([a for a in top if not T.PRIVATE or a.kind in render.PUBLIC_KINDS]):     # holdings and the market before scan hits
+            ctx.insert(0, (L(f"提醒　{a.title}", f"Alert  {a.title}"), T.AMBER, "alerts"))
         self._ctx = ctx
         self._ctx_i = 0
         self._show_ctx()
@@ -708,7 +711,7 @@ class DeskWidget(QWidget):
         if not self._ctx:
             self.ctx.setText("")
             return
-        text, color = self._ctx[self._ctx_i % len(self._ctx)]
+        text, color, _page = self._ctx[self._ctx_i % len(self._ctx)]
         fm = QFontMetricsF(self.ctx.font())
         self.ctx.setText(fm.elidedText(text, Qt.ElideRight, WIDTH - 12 - 22))
         self.ctx.setStyleSheet(f"color:{color}; background:rgba(255,255,255,14); border-radius:6px; padding:5px 9px;")

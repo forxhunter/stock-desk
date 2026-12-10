@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import math
+import re
 import time
 from datetime import datetime
 
@@ -268,10 +269,13 @@ def funds_html(rep, pal: T.Palette, watch: set[str] | None = None) -> str:
     watch = watch or set()
 
     out.append(_h(L("期货仓位（CFTC 持仓报告 · 杠杆基金）", "Futures positioning (CFTC · leveraged funds)"), L("每周一次 · 周二的仓位，周五公布", "weekly · Tuesday's positions, published Friday")))
-    for p in rep.get("cftc") or []:
-        col = T.RED if p["rank"] <= 5 or p["rank"] >= 95 else T.TEXT
+    cftc = list(rep.get("cftc") or [])
+    for n, p in enumerate(cftc):
+        col = T.AMBER if p["rank"] <= 5 or p["rank"] >= 95 else T.TEXT
         out.append(para(funds.cftc_line(p), col))
-        out.append(f'<p style="margin:0 0 6px 22px; color:{T.DIM}; font-size:9pt;">{esc(funds.cftc_reading(p))}</p>')
+        reading = funds.cftc_reading(p)
+        if n + 1 == len(cftc) or funds.cftc_reading(cftc[n + 1]) != reading:
+            out.append(f'<p style="margin:0 0 6px 22px; color:{T.DIM}; font-size:9pt;">{esc(reading)}</p>')
     if not rep.get("cftc"):
         out.append(_note(L("没有取到 CFTC 数据。", "No CFTC data.")))
 
@@ -334,7 +338,7 @@ def funds_html(rep, pal: T.Palette, watch: set[str] | None = None) -> str:
     return "".join(out)
 
 
-def flow_html(rep, pal: T.Palette, rates=None) -> str:
+def flow_html(rep, pal: T.Palette, rates=None, opened: set | None = None) -> str:
     from ..flow import TIER_LABEL
     out = [_note(L("按固定规则筛出的<b>异常成交</b>：Polymarket 大额下注、期权放量、期货大幅波动。每条都写明触发了哪条规则和具体数字，"
                    "“怎么看”是核对思路，不是预测，也不是买卖建议。程序只读公开数据，不能下注或下单。",
@@ -366,10 +370,15 @@ def flow_html(rep, pal: T.Palette, rates=None) -> str:
             out.append(f'<p style="margin:12px 0 2px 0;"><span style="color:{col};">{dot}</span> {link}{tier}</p>')
             out.append(f'<p style="margin:0 0 2px 16px;">{esc(i.headline)}</p>')
             out.append("".join(f'<p style="margin:0 0 1px 16px; color:{T.SUB}; font-size:9pt;">· {esc(f)}</p>' for f in i.facts))
-            out.append("".join(f'<p style="margin:1px 0 1px 16px; color:{T.TEXT}; font-size:9pt; line-height:135%;">'
-                               f'{L("具体：", "Details: ") if n == 0 else L("　　　", "")}{esc(d)}</p>' for n, d in enumerate(i.detail)))
-            out.append("".join(f'<p style="margin:1px 0 1px 16px; color:{T.DIM}; font-size:9pt; line-height:135%;">'
-                               f'{L("怎么看：", "How to read it: ") if n == 0 else L("　　　　", "")}{esc(r)}</p>' for n, r in enumerate(i.reading)))
+            more = ("".join(f'<p style="margin:1px 0 1px 16px; color:{T.TEXT}; font-size:9pt; line-height:135%;">'
+                            f'{L("具体：", "Details: ") if n == 0 else L("　　　", "")}{esc(d)}</p>' for n, d in enumerate(i.detail))
+                    + "".join(f'<p style="margin:1px 0 1px 16px; color:{T.DIM}; font-size:9pt; line-height:135%;">'
+                              f'{L("怎么看：", "How to read it: ") if n == 0 else L("　　　　", "")}{esc(r)}</p>' for n, r in enumerate(i.reading)))
+            if opened is None:
+                out.append(more)
+            elif more:
+                out.append(_fold(f"flow:{i.key}", f'<span style="color:{T.SUB}; font-size:9pt;">{L("具体数字和怎么看", "the numbers and how to read them")}</span>',
+                                 more, opened, margin="0 0 2px 16px"))
         for text in notes.get(key, []):
             out.append(_note(esc(text)))
     out.append(rates_html(rates))
@@ -648,7 +657,7 @@ def _progress(frac: float, color: str, width: int = 420) -> str:
             f'</tr></table>')
 
 
-def plans_html(plans: list, pal: T.Palette) -> str:
+def plans_html(plans: list, pal: T.Palette, opened: set | None = None) -> str:
     out = [_h(L("我的计划", "My plans"), L("数字由你自己写在 data/plans.yaml；程序只负责每天对照", "you write the numbers yourself in data/plans.yaml; the program only checks against them every day"))]
     if not plans:
         out.append(_note(L("还没有计划。右键某只股票 → “编辑我的计划…” 可以写一份。", "No plans yet. Right-click a stock → \"Edit my plan…\" to write one.")))
@@ -703,7 +712,12 @@ def plans_html(plans: list, pal: T.Palette) -> str:
             if p.target_price:
                 rows.append((L("目标价", "Target"), f"{F(p.target_price)}{ccy}"))
         if p.notes:
-            rows.append((L("写给自己的话", "Note to self"), esc(p.notes)))
+            key, long = f"note:{p.symbol}", opened is not None and len(p.notes) > 110
+            if long and key not in opened:
+                note = esc(p.notes[:100].rstrip()) + "…　" + _go("toggle:" + key, L("展开全文", "show all"))
+            else:
+                note = esc(p.notes) + ("　" + _go("toggle:" + key, L("收起", "show less")) if long else "")
+            rows.append((L("写给自己的话", "Note to self"), note))
         out.append('<table cellspacing="0">' + "".join(
             f"<tr><td {_TD}><span style='color:{T.SUB};'>{k}</span></td><td {_TD}>{v}</td></tr>" for k, v in rows) + "</table>")
         for lvl, text in p.flags:
@@ -715,8 +729,10 @@ def plans_html(plans: list, pal: T.Palette) -> str:
     return "".join(out)
 
 
-def bottoms_html(bottoms: dict, pal: T.Palette) -> str:
-    out = [_h(L("筑底观察", "Bottoming watch"), L("价格条件和成交量条件都达到门槛才提醒；只是形态统计，不是预测", "alerts only when both the price and the volume conditions reach their thresholds; pattern statistics, not a prediction"))]
+def bottoms_html(bottoms: dict, pal: T.Palette, opened: set | None = None) -> str:
+    from ..quant.bottom import LABELS
+    out = [_h(L("筑底观察", "Bottoming watch"), L("量价 9 项条件，价格和成交量都达到门槛才提醒；只是形态统计，不是预测。阶段和评级见“筑底跟踪”页",
+                                                 "nine price and volume conditions; alerts only when both reach their thresholds. Pattern statistics, not a prediction. Stage and grade: base tracker page"))]
     for sym, b in bottoms.items():
         if not b.eligible:
             out.append(f'<p style="margin:5px 0;"><b>{esc(sym)}</b>　<span style="color:{T.SUB};">'
@@ -724,18 +740,19 @@ def bottoms_html(bottoms: dict, pal: T.Palette) -> str:
             continue
         col = pal.up if b.triggered else T.SUB
         state = L("已达到提醒门槛", "alert threshold reached") if b.triggered else L("未达到", "not reached")
-        out.append(f'<p style="margin:8px 0 2px 0;"><b>{esc(sym)}</b>　{_span(b.summary, col, True)}'
-                   f'<span style="color:{T.SUB};">{L(f"　门槛 价格 {b.min_score}、成交量 {b.min_vol_score} · {state} · 低点 {b.base_low:,.2f}（{b.base_low_date:%m-%d}）", f"  thresholds: price {b.min_score}, volume {b.min_vol_score} · {state} · low {b.base_low:,.2f} ({b.base_low_date:%m-%d})")}</span></p>')
-        from ..quant.bottom import LABELS
+        head = (f'<b>{esc(sym)}</b>　{_span(b.summary, col, True)}'
+                f'<span style="color:{T.SUB};">{L(f"　门槛 价格 {b.min_score}、成交量 {b.min_vol_score} · {state} · 低点 {b.base_low:,.2f}（{b.base_low_date:%m-%d}）", f"  thresholds: price {b.min_score}, volume {b.min_vol_score} · {state} · low {b.base_low:,.2f} ({b.base_low_date:%m-%d})")}</span>')
+        body = []
         for key, ok, detail in b.checks:
             mark = _span("✓", pal.up, True) if ok else _span("✗", T.DIM)
-            out.append(f'<p style="margin:1px 0 1px 14px; color:{T.TEXT if ok else T.SUB};">{mark} {esc(LABELS[key])}'
-                       f'<span style="color:{T.SUB}; font-size:9pt;">　{esc(detail)}</span></p>')
+            body.append(f'<p style="margin:1px 0 1px 14px; color:{T.TEXT if ok else T.SUB};">{mark} {esc(LABELS[key])}'
+                        f'<span style="color:{T.SUB}; font-size:9pt;">　{esc(detail)}</span></p>')
+        out.append(_fold(f"bottom:{sym}", head, "".join(body), opened, margin="8px 0 2px 0" if opened is None else "5px 0 2px 0"))
     return "".join(out)
 
 
 def briefing_html(b, pal: T.Palette, refs: dict | None = None, plans: list | None = None,
-                  bottoms: dict | None = None) -> str:
+                  bottoms: dict | None = None, opened: set | None = None) -> str:
     if b is None:
         return _note(L("还没有生成简报（等待第一次行情刷新）。", "No briefing yet (waiting for the first quote refresh)."))
     out = [disclaimer_html(),
@@ -796,10 +813,10 @@ def briefing_html(b, pal: T.Palette, refs: dict | None = None, plans: list | Non
 
     if refs:
         out.append(reference_html(refs, pal))
-    if bottoms:
-        out.append(bottoms_html(bottoms, pal))
     if plans is not None:
-        out.append(plans_html(plans, pal))
+        out.append(plans_html(plans, pal, opened))
+    if bottoms:
+        out.append(bottoms_html(bottoms, pal, opened))
 
     out.append(_h(L("规则检查", "Rule check"), L("对照你的纪律规则，今天哪些条件成立", "which of your discipline-rule conditions hold today")))
     any_flag = False
@@ -938,36 +955,308 @@ def portfolio_html(snap: Snapshot, method: str, pal: T.Palette, min_trade_pct: f
 
 _SEV = {"high": (T.RED, L("高", "High")), "warn": (T.AMBER, L("中", "Medium")), "info": (T.BLUE, L("提示", "Note"))}
 
+# ---- folding, and the alert inbox ---------------------------------------------------------------
+#
+# Long pages are folded: a line the reader clicks ("toggle:<key>") opens the part under it. The hub keeps the set
+# of keys the reader has flipped and passes it as ``opened``; ``None`` means "no folding", and everything is shown
+# (what the tests and the mail-free callers get).
 
-def alerts_html(alerts: list[Alert], snap: Snapshot | None, snooze_days: float = 7) -> str:
-    out = [_note(L("提醒在每次同步之后生成（程序看不到你尚未下的单），针对的是你自己的操作模式，而不是行情预测。"
-                   "想在下单前检查，请用“交易前检查”页。",
-                   "Alerts are generated after each sync (the program cannot see orders you have not placed yet) and are about your own trading patterns, not market predictions. "
-                   "To check before placing an order, use the pre-trade check page."), T.SUB)]
-    if snap is not None and snap.demo_trades:
-        out.append(_note(L("当前没有券商成交记录，下面带【演示数据】的提醒来自程序生成的示例成交，"
-                           "只是为了展示功能。接入券商或导入 CSV 后它们会自动消失。",
-                           "There are no broker trade records at the moment; the alerts below marked [Demo data] come from sample trades generated by the program, "
-                           "only to show the feature. They disappear once you connect a broker or import a CSV."), T.AMBER))
-    if not alerts:
-        out.append(L('<p style="margin:30px 0; font-size:12pt; color:%s;" align="center">目前没有需要提醒的行为。保持纪律 👍</p>',
-                     '<p style="margin:30px 0; font-size:12pt; color:%s;" align="center">No behaviour to flag right now. Keep up the discipline 👍</p>') % T.SUB)
+
+def _fold(key: str, head: str, body: str, opened: set | None, default_open: bool = False, margin: str = "6px 0 2px 0") -> str:
+    if opened is None:
+        return f'<p style="margin:{margin};">{head}</p>' + body
+    is_open = (key in opened) != default_open
+    return (f'<p style="margin:{margin};"><a href="toggle:{esc(key)}" style="color:{T.TEXT}; text-decoration:none;">'
+            f'{_span("▾" if is_open else "▸", T.BLUE)} {head}</a></p>' + (body if is_open else ""))
+
+
+def _ths(names, right=()) -> str:
+    """Header cells of a table; the columns in ``right`` are right-aligned."""
+    return "".join(f"<th {_TH} align='right'>{x}</th>" if n in right else f"<th {_TH}>{x}</th>" for n, x in enumerate(names))
+
+
+_SEP = f'<span style="color:{T.DIM};">&nbsp;&nbsp;&nbsp;·&nbsp;&nbsp;&nbsp;</span>'
+_URL = re.compile(r"(https?://[^\s<，。；）】]+)")
+_LINK = rf'<a href="\1" style="color:{T.BLUE}; text-decoration:none;">\1</a>'
+
+
+def _br(text: str) -> str:
+    """``text`` in brackets, in the language's own style."""
+    return L(f"（{text}）", f" ({text})")
+
+
+def _go(href: str, text: str, color: str = T.BLUE) -> str:
+    return f'<a href="{esc(href)}" style="color:{color}; text-decoration:none;">{text}</a>'
+
+
+ALERT_CATS = (("all", L("全部", "All")), ("holdings", L("持仓与计划", "Holdings & plans")), ("behaviour", L("我的操作", "My trading")),
+              ("market", L("大盘与利率", "Market & rates")), ("flow", L("异动", "Unusual activity")),
+              ("filings", L("资金与披露", "Positioning & filings")))
+_CAT_OF = {"bottoming": "holdings", "plan_level": "holdings", "range": "holdings", "index_level": "market", "rates": "market",
+           "flow": "flow", "funds": "filings", "congress": "filings"}
+_CAT_RANK = {"holdings": 0, "market": 1, "behaviour": 2, "filings": 3, "flow": 4}     # within a day and a severity: the user's own first
+PUBLIC_KINDS = ("bottoming", "flow", "index_level", "congress", "range", "rates", "funds")     # say nothing about the user's own account
+_WEEKDAY = (L("周一", "Mon"), L("周二", "Tue"), L("周三", "Wed"), L("周四", "Thu"), L("周五", "Fri"), L("周六", "Sat"), L("周日", "Sun"))
+
+
+def alert_category(a: Alert) -> str:
+    """Which of ``ALERT_CATS`` an alert belongs to; the detectors of the user's own trades are the rest."""
+    return _CAT_OF.get(a.kind, "behaviour")
+
+
+def fresh_alerts(alerts: list[Alert], now: float | None = None, hours: float = 24.0) -> list[Alert]:
+    """Medium and high alerts of the last ``hours``: what the badges count."""
+    cut = (now or time.time()) - hours * 3600
+    return [a for a in alerts if a.created >= cut and a.severity in ("high", "warn")]
+
+
+def alert_summary(a: Alert, limit: int = 118) -> str:
+    """The first line of the write-up that says something (not a section heading), cut to one row."""
+    line = ""
+    for x in a.body.split("\n"):
+        x = x.strip()
+        tagged = x.startswith("【") and len(x.partition("】")[2].strip()) >= 8 or x.startswith("[") and len(x.partition("]")[2].strip()) >= 8
+        if x and (tagged or not is_head(x)):              # "【演示数据】你在…" is a sentence with a tag, not a heading
+            line = x
+            break
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+
+
+def _alert_card(a: Alert, snooze_days: float, opened: set | None, when: str, show_cat: bool = True) -> str:
+    col, sev = _SEV.get(a.severity, _SEV["info"])
+    key = "a:" + a.id
+    is_open = opened is None or key in opened
+    title = f'<span style="font-size:{"11" if is_open else "10.5"}pt; font-weight:bold;">{esc(a.title)}</span>'
+    if opened is not None:
+        title = (f'<a name="{esc(a.id)}"></a><a href="toggle:{esc(key)}" style="color:{T.TEXT}; text-decoration:none;">'
+                 f'{_span("▾" if is_open else "▸", T.BLUE)} {title}</a>')
+    cat = dict(ALERT_CATS).get(alert_category(a), "")
+    meta = (f'<span style="color:{col}; font-size:8.5pt;">　● {sev}</span>'
+            f'<span style="color:{T.DIM}; font-size:8.5pt;">　{(esc(cat) + " · ") if show_cat and opened is not None else ""}{when}</span>')
+    if is_open:
+        body = "<br>".join(f'<b style="color:{T.SUB};">{esc(x)}</b>' if is_head(x) else
+                           _URL.sub(_LINK, esc(x)) for x in a.body.split("\n"))        # the text is escaped already
+        rest = (f'<p style="margin:6px 0; line-height:150%; color:{T.TEXT};">{body}</p>'
+                + _go(f"snooze:{a.id}", L(f"稍后提醒（{snooze_days:g} 天）", f"Remind me later ({snooze_days:g} days)"))
+                + L("　　", "  ") + _go(f"dismiss:{a.id}", L("知道了，不再显示", "Got it, do not show again"), T.SUB))
+    else:
+        rest = f'<br><span style="color:{T.SUB}; font-size:9pt;">{esc(alert_summary(a))}</span>' if alert_summary(a) else ''
+    pad = "10px 14px" if is_open else "6px 12px"
+    return (f'<table cellspacing="0" cellpadding="0" width="100%" style="margin:{"10" if opened is None else "4"}px 0;"><tr>'
+            f'<td width="4" bgcolor="{col}"></td><td bgcolor="{T.PANEL}" style="padding:{pad};">{title}{meta}{rest}</td></tr></table>')
+
+
+def alerts_html(alerts: list[Alert], snap: Snapshot | None, snooze_days: float = 7, opened: set | None = None,
+                cat: str = "all", now: float | None = None) -> str:
+    """Every alert, newest day first. With ``opened`` (the hub) each alert is one row that opens on a click, the list
+    can be narrowed to one category and alerts older than a week are folded away."""
+    demo = (_note(L("当前没有券商成交记录，下面带【演示数据】的提醒来自程序生成的示例成交，"
+                    "只是为了展示功能。接入券商或导入 CSV 后它们会自动消失。",
+                    "There are no broker trade records at the moment; the alerts below marked [Demo data] come from sample trades generated by the program, "
+                    "only to show the feature. They disappear once you connect a broker or import a CSV."), T.AMBER)
+            if snap is not None and snap.demo_trades else "")
+    if opened is None:                                            # plain list, everything open
+        out = [_note(L("提醒在每次同步之后生成（程序看不到你尚未下的单），针对的是你自己的操作模式，而不是行情预测。"
+                       "想在下单前检查，请用“交易前检查”页。",
+                       "Alerts are generated after each sync (the program cannot see orders you have not placed yet) and are about your own trading patterns, not market predictions. "
+                       "To check before placing an order, use the pre-trade check page."), T.SUB), demo]
+        if not alerts:
+            out.append(L('<p style="margin:30px 0; font-size:12pt; color:%s;" align="center">目前没有需要提醒的行为。保持纪律 👍</p>',
+                         '<p style="margin:30px 0; font-size:12pt; color:%s;" align="center">No behaviour to flag right now. Keep up the discipline 👍</p>') % T.SUB)
+        for a in alerts:
+            out.append(_alert_card(a, snooze_days, None, datetime.fromtimestamp(a.created).strftime("%m-%d %H:%M") if a.created else ""))
         return "".join(out)
-    for a in alerts:
-        col, sev = _SEV.get(a.severity, _SEV["info"])
+
+    now = now or time.time()
+    today = datetime.fromtimestamp(now).date()
+    count = {k: sum(1 for a in alerts if k == "all" or alert_category(a) == k) for k, _ in ALERT_CATS}
+    chips = []
+    for k, label in ALERT_CATS:
+        if k != "all" and not count[k]:
+            continue
+        on = k == cat
+        chips.append(f'<a href="cat:{k}" style="text-decoration:none; color:{T.TEXT if on else T.SUB};">'
+                     f'<span style="{"font-weight:bold; " if on else ""}background-color:{"#24364f" if on else T.PANEL};">&nbsp;&nbsp;{esc(label)} {count[k]}&nbsp;&nbsp;</span></a>')
+    out = [_note(L("所有提醒按天排列，点标题展开全文；展开后可以“稍后提醒”或“不再显示”。只是信号，不是买卖建议。",
+                   "Every alert, by day; click a title for the full write-up, where it can be postponed or dismissed. Signals only, not recommendations."), T.SUB),
+           demo, f'<p style="margin:8px 0 4px 0; font-size:10pt;">{"&nbsp;&nbsp;".join(chips)}</p>']
+    shown = [a for a in alerts if cat == "all" or alert_category(a) == cat]
+    if not shown:
+        out.append(L('<p style="margin:30px 0; font-size:12pt; color:%s;" align="center">目前没有提醒。</p>',
+                     '<p style="margin:30px 0; font-size:12pt; color:%s;" align="center">No alerts right now.</p>') % T.SUB)
+        return "".join(out)
+    rank = {"high": 0, "warn": 1, "info": 2}
+    days: dict = {}
+    for a in shown:
+        days.setdefault(datetime.fromtimestamp(a.created).date() if a.created else today, []).append(a)
+    old: list[str] = []
+    n_old = 0
+    for d in sorted(days, reverse=True):
+        items = sorted(days[d], key=lambda a: (rank.get(a.severity, 2), _CAT_RANK.get(alert_category(a), 9), -a.created))
+        age = (today - d).days
+        label = L("今天", "Today") if age == 0 else L("昨天", "Yesterday") if age == 1 else f"{d:%m-%d} {_WEEKDAY[d.weekday()]}"
+        block = [_h(label, L(f"{len(items)} 条", f"{len(items)}"))]
+        block += [_alert_card(a, snooze_days, opened, datetime.fromtimestamp(a.created).strftime("%H:%M") if a.created else "", cat == "all") for a in items]
+        if age > 7:
+            old += block
+            n_old += len(items)
+        else:
+            out += block
+    if old:
+        out.append(_fold("alerts:older", f'<span style="color:{T.SUB};">{L(f"一周以前的 {n_old} 条", f"{n_old} older than a week")}</span>', "".join(old), opened,
+                         margin="14px 0 2px 0"))
+    return "".join(out)
+
+
+# ---- overview: what needs a look now ---------------------------------------------------------------
+
+
+def _plan_brief(p, pal: T.Palette) -> str:
+    """One row of a written plan: how far the price is from its levels."""
+    cp = p.check_price
+    ok = cp == cp and bool(cp)
+    g = (lambda x: L(f"（{(x / cp - 1) * 100:+.1f}%）", f" ({(x / cp - 1) * 100:+.1f}%)")) if ok else (lambda x: "")
+    parts = []
+    if any(e[0] == "buy" for e in p.events):
+        parts.append(_span(L("买入价位出现止跌形态", "stop-falling pattern at a buy level"), pal.up, True))
+    elif p.buy_levels:
+        near = min(p.buy_levels, key=lambda x: abs(x / cp - 1)) if ok else max(p.buy_levels)
+        parts.append(L(f"买入位 {plan_fmt(near)}{g(near)}", f"buy {plan_fmt(near)}{g(near)}"))
+    if p.next_level:
+        parts.append(L(f"减仓位 {plan_fmt(p.next_level)}{g(p.next_level)}", f"trim {plan_fmt(p.next_level)}{g(p.next_level)}"))
+    if p.exit_below:
+        under = ok and cp < p.exit_below
+        text = L(f"底线 {plan_fmt(p.exit_below)}{g(p.exit_below)}", f"floor {plan_fmt(p.exit_below)}{g(p.exit_below)}")
+        parts.append(_span(text, T.RED, True) if under else text)
+    if p.max_weight_pct:
+        over = p.weight_pct > p.max_weight_pct
+        text = L(f"上限 {p.max_weight_pct:g}%", f"cap {p.max_weight_pct:g}%")
+        parts.append(_span(text, T.AMBER, True) if over else text)
+    elif p.target_weight_pct is not None:
+        parts.append(L(f"目标占比 {p.target_weight_pct:g}%", f"target weight {p.target_weight_pct:g}%"))
+    text = " · ".join(parts) if parts else _span(_PLAN_MISSING, T.DIM)
+    if p.follow:
+        text += f'<span style="color:{T.DIM}; font-size:8.5pt;">{L(f"　按 {esc(p.follow)}", f"  by {esc(p.follow)}")}</span>'
+    return text
+
+
+def overview_html(snap: Snapshot | None, pal: T.Palette, now: float | None = None) -> str:
+    """The first page: the market against its key levels, the alerts that need a look, every holding with its stage
+    and the distance to the levels of its plan. Each part links to the page with the detail."""
+    from .. import insight
+    if snap is None:
+        return _note(L("还没有数据（等待第一次刷新）。", "No data yet (waiting for the first refresh)."))
+    now = now or time.time()
+    private = T.PRIVATE
+    t = time.strftime("%m-%d %H:%M", time.localtime(snap.ts))
+    out = [f'<p style="margin:6px 0 2px 0; font-size:15pt; font-weight:bold;">{L("总览", "Overview")}'
+           f'<span style="font-size:10pt; color:{T.SUB}; font-weight:normal;">{L(f"　更新于 {t}", f"  updated {t}")}</span></p>']
+    if snap.market_msg:
+        out.append(_note("⚠ " + esc(snap.market_msg), T.AMBER))
+    for name, (state, msg) in snap.sources.items():
+        if state == "error":
+            out.append(_note(f'{_span("●", T.RED)} {esc(msg)}　' + _go("page:sources", L("数据源与设置 →", "Sources & settings →"))))
+
+    # -- the market
+    idx = getattr(snap, "indices", None) or {}
+    rows = []
+    for st in idx.values():
+        if st.price != st.price:
+            continue
+        lv = lambda x: (f"{esc(x.name)}{'' if x.kind == 'zone' else ' ' + insight.num(x.value)}"         # a zone's name holds its prices
+                        f"<span style='color:{T.SUB};'>{_br(insight.gap(x.value, st.price))}</span>")
+        up, dn = st.above()[:1], st.below()[:1]
+        if st.broken:
+            ev = _span(L("跌破 ", "below ") + esc(L("、", ", ").join(x.name for x in st.broken[:2])), pal.down, True)
+        elif st.reclaimed:
+            ev = _span(L("站上 ", "above ") + esc(L("、", ", ").join(x.name for x in st.reclaimed[:2])), pal.up, True)
+        else:
+            ev = _span("—", T.DIM)
+        rows.append(f"<tr><td {_TD}><b>{esc(st.name)}</b>{_span(L('　盘中', '  live'), T.DIM) if st.live else ''}</td>"
+                    f"<td {_TD} align='right'>{insight.num(st.price)}</td><td {_TD} align='right'>{_span(T.pct(st.day_pct), pal.sign(st.day_pct))}</td>"
+                    f"<td {_TD}>{lv(up[0]) if up else '—'}</td><td {_TD}>{lv(dn[0]) if dn else '—'}</td><td {_TD}>{ev}</td></tr>")
+    if snap.vix and snap.vix.get("price"):
+        v = snap.vix
+        rows.append(f"<tr><td {_TD}><b>VIX</b></td><td {_TD} align='right'>{v['price']:.2f}</td>"
+                    f"<td {_TD} align='right'>{_span(T.pct(v.get('pct') or 0.0), pal.sign(v.get('pct') or 0.0))}</td><td {_TD}></td><td {_TD}></td><td {_TD}></td></tr>")
+    if rows:
+        out.append(_h(L("大盘", "Market"), L("指数和离它最近的关键位；括号里是关键位相对现价的位置", "indices and their nearest key levels; in brackets, where the level is against the price")))
+        head = _ths((L("指数", "Index"), L("现价", "Price"), L("今日", "Today"), L("上方最近的关键位", "Nearest level above"),
+                     L("下方最近的关键位", "Nearest level below"), L("今天", "Today's breaks")), (1, 2))
+        out.append(f'<table cellspacing="0" width="100%"><tr>{head}</tr>{"".join(rows)}</table>')
+        more = [_go("page:playbook", L("大盘预案 →", "Playbook →"))]
+        if snap.flow is not None and snap.flow.ts:
+            hot = sum(1 for i in snap.flow.items if i.severity != "info")
+            more.append(_go("page:flow", L(f"异动扫描（{hot} 条达到门槛）→", f"Unusual-activity scan ({hot} over the threshold) →")))
+        out.append(f'<p style="margin:6px 0 0 10px; font-size:9pt;">{_SEP.join(more)}</p>')
+
+    # -- alerts that need a look
+    watch = {v.symbol for v in snap.tickers}
+    pick = [a for a in fresh_alerts(snap.alerts, now, 36.0)
+            if (alert_category(a) != "flow" or a.symbol in watch) and (not private or a.kind in PUBLIC_KINDS)]
+    pick.sort(key=lambda a: (0 if a.severity == "high" else 1, _CAT_RANK.get(alert_category(a), 9), -a.created))
+    out.append(_h(L("需要你看的", "Needs a look"), L("近 36 小时里中、高级别的提醒（与自选无关的异动不列）；点标题看全文", "medium and high alerts of the last 36 hours (scan hits unrelated to the watchlist are left out); click a title for the write-up")))
+    if not pick:
+        out.append(_note(L("近 36 小时没有中、高级别的提醒。", "No medium or high alerts in the last 36 hours."), T.TEXT))
+    for a in pick[:5]:
+        col, _sev = _SEV.get(a.severity, _SEV["info"])
         when = datetime.fromtimestamp(a.created).strftime("%m-%d %H:%M") if a.created else ""
-        body = "<br>".join(f'<b style="color:{T.SUB};">{esc(x)}</b>' if is_head(x) else esc(x) for x in a.body.split("\n"))
-        out.append(
-            f'<table cellspacing="0" cellpadding="0" width="100%" style="margin:10px 0;"><tr>'
-            f'<td width="4" bgcolor="{col}"></td>'
-            f'<td bgcolor="{T.PANEL}" style="padding:10px 14px;">'
-            f'<span style="font-size:11pt; font-weight:bold;">{esc(a.title)}</span>'
-            f'<span style="color:{col}; font-size:8.5pt;">　● {sev}</span>'
-            f'<span style="color:{T.DIM}; font-size:8.5pt;">　{when}</span>'
-            f'<p style="margin:6px 0; line-height:150%; color:{T.TEXT};">{body}</p>'
-            f'<a href="snooze:{esc(a.id)}" style="color:{T.BLUE}; text-decoration:none;">{L(f"稍后提醒（{snooze_days:g} 天）", f"Remind me later ({snooze_days:g} days)")}</a>'
-            f'{L("　　", "  ")}<a href="dismiss:{esc(a.id)}" style="color:{T.SUB}; text-decoration:none;">{L("知道了，不再显示", "Got it, do not show again")}</a>'
-            f'</td></tr></table>')
+        out.append(f'<table cellspacing="0" cellpadding="0" width="100%" style="margin:4px 0;"><tr><td width="4" bgcolor="{col}"></td>'
+                   f'<td bgcolor="{T.PANEL}" style="padding:6px 12px;">{_go("alert:" + a.id, f"<b>{esc(a.title)}</b>", T.TEXT)}'
+                   f'<span style="color:{T.DIM}; font-size:8.5pt;">　{esc(dict(ALERT_CATS).get(alert_category(a), ""))} · {when}</span>'
+                   + (f'<br><span style="color:{T.SUB}; font-size:9pt;">{esc(alert_summary(a))}</span>' if alert_summary(a) else "") + '</td></tr></table>')
+    n_all = len(snap.alerts)
+    rest = len(pick) - min(len(pick), 5)
+    out.append(f'<p style="margin:6px 0 0 10px; font-size:9pt;">'
+               + (L(f"另有 {rest} 条没有列出。　", f"{rest} more not listed.  ") if rest > 0 else "")
+               + _go("page:alerts", L(f"全部提醒（{n_all}）→", f"All alerts ({n_all}) →")) + "</p>")
+
+    # -- holdings and plans
+    bases = getattr(snap, "bases", None) or {}
+    plans = {p.symbol: p for p in (snap.plans or [])}
+    held = [v for v in snap.tickers if v.qty]
+    waiting = [v for v in snap.tickers if not v.qty and v.symbol in plans]
+    stage_col = {"falling": pal.down, "stopped": T.AMBER, "basing": T.AMBER, "right": pal.up, "none": T.SUB}
+    grade_col = {"solid": pal.up, "mixed": T.AMBER, "weak": T.SUB}
+    out.append(_h(L("持仓与计划", "Holdings and plans"), L("点股票名看图表与依据；阶段的依据在“筑底跟踪”页", "click a symbol for its chart and rationale; the stage is explained on the base tracker page")))
+    if not held and not waiting:
+        out.append(_note(L("当前没有持仓，也没有写计划的股票。", "No positions and no stocks with a plan.")))
+    else:
+        rows = []
+        for v in held + waiting:
+            b = bases.get(v.symbol)
+            p = plans.get(v.symbol)
+            cur = "" if v.currency == "USD" else f" <span style='color:{T.DIM}; font-size:8.5pt;'>{esc(v.currency)}</span>"
+            if b is not None and b.ok:
+                stage = _span(esc(b.label), stage_col[b.stage], True)
+                if b.stage in ("basing", "right"):
+                    stage += " " + _span(f"{b.core}/4", grade_col[b.grade])
+                where = (f"{insight.gap(b.low, b.close)} / {insight.gap(b.neck, b.close) if b.neck == b.neck else '—'}"
+                         if b.stage != "none" else _span("—", T.DIM))
+            else:
+                stage, where = _span(L("未跟踪（未持仓）", "not tracked (not held)") if not v.qty else "—", T.DIM), _span("—", T.DIM)
+            if not v.qty:
+                weight, upl = _span(L("未持仓", "not held"), T.DIM), ""
+            elif private:
+                weight, upl = T.MASK, T.MASK
+            else:
+                weight, upl = f"{v.weight * 100:.1f}%", _span(T.pct(v.upl_pct, 1), pal.sign(v.upl_pct))
+            plan = T.MASK if private and p is not None else (_plan_brief(p, pal) + "　" + _go("plan:" + v.symbol, L("编辑", "edit"))) if p is not None \
+                else _go("plan:" + v.symbol, L("写一份计划…", "write a plan…"), T.DIM)
+            rows.append(f"<tr><td {_TD}>{_go('detail:' + v.symbol, f'<b>{esc(v.symbol)}</b>', T.TEXT)}</td>"
+                        f"<td {_TD} align='right'>{T.price(v.price)}{cur}</td><td {_TD} align='right'>{_span(T.pct(v.day_pct), pal.sign(v.day_pct))}</td>"
+                        f"<td {_TD} align='right'>{weight}</td><td {_TD} align='right'>{upl}</td>"
+                        f"<td {_TD}>{stage}</td><td {_TD} align='right'>{where}</td><td {_TD}>{plan}</td></tr>")
+        head = _ths((L("股票", "Stock"), L("现价", "Price"), L("今日", "Today"), L("占比", "Weight"), L("浮动盈亏", "Unrealised"),
+                     L("阶段", "Stage"), L("离低点 / 颈线", "To low / neckline"), L("我的计划", "My plan")), (1, 2, 3, 4, 6))
+        out.append(f'<table cellspacing="0" width="100%"><tr>{head}</tr>{"".join(rows)}</table>')
+        out.append(_note(L("“阶段”后面的 n/4 = 计入评级的 4 项检验里成立几项。“离低点 / 颈线”和计划里括号中的百分比，都是那个价位相对现价的位置：−5% = 在现价下方 5%。"
+                           "买入位要等止跌形态成立才提醒。",
+                           "n/4 after the stage = how many of the four counting tests hold. 'To low / neckline' and the percentages in the plan say where that level is against "
+                           "the price: −5% = 5% under it. A buy level is only announced once the stop-falling pattern is formed.")))
+        out.append(f'<p style="margin:6px 0 0 10px; font-size:9pt;">{_go("page:briefing", L("每日简报（规则检查、计划全文）→", "Daily briefing (rule check, full plans) →"))}{_SEP}'
+                   f'{_go("page:bases", L("筑底跟踪 →", "Base tracker →"))}</p>')
+    out.append(disclaimer_html())
     return "".join(out)
 
 
@@ -1012,7 +1301,7 @@ def sources_html(snap: Snapshot | None) -> str:
     return "".join(rows)
 
 
-def bases_html(snap, pal: T.Palette) -> str:
+def bases_html(snap, pal: T.Palette, opened: set | None = None) -> str:
     """Base tracker: where every tracked stock is between a decline and a recovery, the tests, the depth data, the journal."""
     from .. import insight
     from ..quant import base as qb
@@ -1028,22 +1317,22 @@ def bases_html(snap, pal: T.Palette) -> str:
     if not bases:
         return "".join(out) + _note(L("还没有可跟踪的股票（需要至少 130 个交易日的日线）。", "Nothing to track yet (at least 130 daily bars are needed)."))
     para = lambda t, c=T.TEXT, m=10: f'<p style="margin:2px 0 2px {m}px; color:{c};">{esc(t)}</p>'
-    stage_col = {"falling": T.RED, "stopped": T.AMBER, "basing": T.AMBER, "right": pal.up, "none": T.SUB}
-    grade_col = {"solid": pal.up, "mixed": T.AMBER, "weak": T.RED}
+    stage_col = {"falling": pal.down, "stopped": T.AMBER, "basing": T.AMBER, "right": pal.up, "none": T.SUB}
+    grade_col = {"solid": pal.up, "mixed": T.AMBER, "weak": T.SUB}
 
     rows = []
     for sym, b in bases.items():
         st = (getattr(snap, "stock_levels", None) or {}).get(sym)
         ev = ""
         if st is not None and st.broken:
-            ev = _span(L("跌破 ", "below ") + esc(L("、", ", ").join(x.name for x in st.broken[:2])), T.RED)
+            ev = _span(L("跌破 ", "below ") + esc(L("、", ", ").join(x.name for x in st.broken[:2])), pal.down)
         elif st is not None and st.reclaimed:
             ev = _span(L("站上 ", "above ") + esc(L("、", ", ").join(x.name for x in st.reclaimed[:2])), pal.up)
         graded = b.stage in ("basing", "right")
-        neck = f"{insight.num(b.neck)}（{insight.gap(b.neck, b.close)}）" if b.neck == b.neck and b.stage != "none" else "—"
+        neck = f"{insight.num(b.neck)}{_br(insight.gap(b.neck, b.close))}" if b.neck == b.neck and b.stage != "none" else "—"
         rows.append(f"<tr><td {_TD}><b>{esc(sym)}</b></td><td {_TD}>{_span(esc(b.label), stage_col[b.stage], True)}</td>"
                     f"<td {_TD} align='right'>{insight.num(b.close)}</td>"
-                    f"<td {_TD} align='right'>{insight.num(b.low)}（{b.low_date:%m-%d}，{insight.gap(b.low, b.close)}）</td>"
+                    f"<td {_TD} align='right'>{insight.num(b.low)}{_br(f'{b.low_date:%m-%d}' + L('，', ', ') + insight.gap(b.low, b.close))}</td>"
                     f"<td {_TD} align='right'>-{b.drop_pct:.0f}%</td><td {_TD} align='right'>{neck}</td>"
                     f"<td {_TD}>{(_span(f'{b.core}/4 ' + esc(b.grade_text), grade_col[b.grade], True)) if graded else _span('—', T.DIM)}</td><td {_TD}>{ev}</td></tr>")
     head = "".join(f"<th {_TH}>{x}</th>" for x in (L("股票", "Stock"), L("阶段", "Stage"), L("收盘", "Close"), L("这一轮低点", "Low of the decline"),
@@ -1051,9 +1340,11 @@ def bases_html(snap, pal: T.Palette) -> str:
     out.append(_h(L("现在的阶段", "Stage now"), L("按最近一个已收盘的交易日", "as of the last finished session")))
     out.append(f'<table cellspacing="0" width="100%"><tr>{head}</tr>{"".join(rows)}</table>')
 
-    log = list(getattr(snap, "base_log", None) or [])[::-1][:40]
+    full = list(getattr(snap, "base_log", None) or [])[::-1][:40]
+    all_log = opened is None or "bases:log" in opened
+    log = full if all_log else full[:12]
     out.append(_h(L("记录", "Journal"), L("阶段变化与关键位的破位 / 突破，新的在前", "stage changes and breaks of key levels, newest first")))
-    side = {"left": (L("左侧", "left"), T.RED), "right": (L("右侧", "right"), pal.up), "base": (L("筑底", "base"), T.AMBER)}
+    side = {"left": (L("左侧", "left"), pal.down), "right": (L("右侧", "right"), pal.up), "base": (L("筑底", "base"), T.AMBER)}
     if not log:
         out.append(_note(L("还没有记录。程序从现在开始跟踪，之后每一步变化都会记在这里。", "Nothing logged yet. Tracking starts now; every later step is logged here.")))
     for j in log:
@@ -1062,27 +1353,37 @@ def bases_html(snap, pal: T.Palette) -> str:
         price_text = f"　{insight.num(px)}" if px is not None else ""
         out.append(f'<p style="margin:2px 0 2px 10px;"><span style="color:{T.SUB};">{esc(str(j.get("date")))}</span>　{_span(esc(tag), col, True)}　{esc(str(j.get("title")))}'
                    f'<span style="color:{T.SUB};">{esc(price_text)}</span></p>')
+    if opened is not None and len(full) > 12:
+        out.append(f'<p style="margin:4px 0 2px 10px; font-size:9pt;">'
+                   + _go("toggle:bases:log", L("只看最近 12 条", "latest 12 only") if all_log else L(f"显示全部 {len(full)} 条", f"show all {len(full)}")) + "</p>")
 
-    out.append(_h(L("逐只明细", "Each stock"), L("阶段、真假检验、隔夜跳空、深度数据", "stage, tests, overnight gap, depth data")))
+    out.append(_h(L("逐只明细", "Each stock"), L("阶段、真假检验、隔夜跳空、深度数据", "stage, tests, overnight gap, depth data")
+                  + (L("；点一只展开", "; click one to open") if opened is not None else "")))
     depth = getattr(snap, "stock_depth", None) or {}
     gaps = getattr(snap, "stock_gaps", None) or {}
     for sym, b in bases.items():
-        out.append(f'<p style="margin:12px 0 2px 0; font-weight:bold;">{esc(sym)}　{_span(esc(b.label), stage_col[b.stage], True)}</p>')
+        body = []
         for x in insight.base_lines(b):
-            out.append(para(insight.tidy(x)))
+            body.append(para(insight.tidy(x)))
         if b.stage in ("stopped", "basing", "right"):
             for x in insight.base_tests(b):
                 x = insight.tidy(x)
                 col = pal.up if x.lstrip().startswith("✓") else T.SUB if x.lstrip().startswith(("✗", "—")) else T.TEXT
-                out.append(para(x, col, 10 if x.startswith("·") else 24))
+                body.append(para(x, col, 10 if x.startswith("·") else 24))
         elif b.stage == "falling":
-            out.append(para(L("· 还在创新低，真假检验要等低点守住 5 个交易日以后才有意义。", "· Still making new lows; the tests only mean something once the low has held five sessions."), T.SUB))
+            body.append(para(L("· 还在创新低，真假检验要等低点守住 5 个交易日以后才有意义。", "· Still making new lows; the tests only mean something once the low has held five sessions."), T.SUB))
         for x in (gaps.get(sym) or [])[:-1]:              # the last line (how to read a gap) is said once, below
-            out.append(para(insight.tidy(x).replace("· ", L("· 隔夜跳空：", "· Overnight gap: "), 1) if x is gaps[sym][0] else insight.tidy(x), T.SUB, 10))
+            body.append(para(insight.tidy(x).replace("· ", L("· 隔夜跳空：", "· Overnight gap: "), 1) if x is gaps[sym][0] else insight.tidy(x), T.SUB, 10))
         for x in depth.get(sym) or []:
-            out.append(para(x, T.SUB, 10 if x.startswith("·") else 24))
+            body.append(para(x, T.SUB, 10 if x.startswith("·") else 24))
+        head = f'<b>{esc(sym)}　{_span(esc(b.label), stage_col[b.stage], True)}</b>'
+        if opened is not None and b.stage in ("basing", "right"):
+            head += f'　{_span(f"{b.core}/4 " + esc(b.grade_text), grade_col[b.grade])}'
+            if b.failing:
+                head += f'<span style="color:{T.SUB};">{L("　不成立：", "  not met: ")}{esc(L("、", ", ").join(b.failing))}</span>'
+        out.append(_fold(f"base:{sym}", head, "".join(body), opened, margin="12px 0 2px 0" if opened is None else "6px 0 2px 0"))
 
-    out.append(_h(L("怎么判断的", "How it is judged")))
+    how = []
     for x in (
         L("隔夜跳空 = 开盘价 ÷ 前一交易日收盘价 − 1，包含盘后、夜盘、盘前的全部变动，和这只股票自己近 5 年的跳空比大小。它说明隔夜这一段有多不寻常，不说明当天往哪边走："
           "104 只美股 2015–2026 年的统计里，不论跳空大小，当天反向走的都在 51%–53%，接近抛硬币。",
@@ -1104,5 +1405,7 @@ def bases_html(snap, pal: T.Palette) -> str:
           "Limits: the sample is today's large companies (delisted ones are missing) and the thresholds were set on it; the grade speaks only to how often the low was broken again, not to how far "
           "the price rises. One solid base in five still failed."),
         L("完整公式在 src/stockdesk/quant/base.py 顶部，统计可用 scripts/study_base.py 重跑。", "The full formulas are at the top of src/stockdesk/quant/base.py; scripts/study_base.py reruns the count.")):
-        out.append(para(x, T.SUB))
+        how.append(para(x, T.SUB))
+    out.append(_fold("bases:how", f'<span style="font-size:11.5pt; font-weight:bold;">{L("怎么判断的", "How it is judged")}</span>', "".join(how), opened,
+                     margin="16px 0 6px 0"))
     return "".join(out)

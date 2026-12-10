@@ -1,14 +1,16 @@
-"""Analysis centre: portfolio optimisation, behaviour alerts, pre-trade check, research, data sources."""
+"""Analysis hub: a side bar of pages in the order they are used (today, my holdings, the market, setup)."""
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QEvent, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from urllib.parse import unquote
+
+from PySide6.QtCore import QObject, QEvent, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
-                               QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+                               QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from .. import credentials, paths
 from .. import notify
@@ -21,7 +23,18 @@ from . import render
 from . import theme as T
 from . import win11
 
-TABS = ["briefing", "portfolio", "alerts", "pretrade", "research", "flow", "bases", "funds", "congress", "playbook", "sources"]
+# Pages in the order of the side bar: what needs a look today, then the user's own holdings, then the market.
+PAGES = (("overview", "today"), ("alerts", "today"),
+         ("briefing", "mine"), ("bases", "mine"), ("portfolio", "mine"), ("pretrade", "mine"),
+         ("flow", "market"), ("playbook", "market"), ("research", "market"), ("funds", "market"), ("congress", "market"),
+         ("sources", "setup"))
+TABS = [k for k, _ in PAGES]
+TITLES = {"overview": L("总览", "Overview"), "alerts": L("提醒", "Alerts"), "briefing": L("每日简报", "Daily briefing"),
+          "bases": L("筑底跟踪", "Base tracker"), "portfolio": L("组合优化", "Portfolio"), "pretrade": L("交易前检查", "Pre-trade check"),
+          "flow": L("异动扫描", "Unusual activity"), "playbook": L("大盘预案", "Market playbook"),
+          "research": L("资讯 · 预测市场", "News · odds"), "funds": L("对冲基金", "Hedge funds"), "congress": L("议员交易", "Congress trades"),
+          "sources": L("数据源与设置", "Sources & settings")}
+SECTIONS = {"today": L("今天", "Today"), "mine": L("我的持仓", "My holdings"), "market": L("市场", "Market"), "setup": L("设置", "Setup")}
 
 
 class NoWheel(QObject):
@@ -65,6 +78,7 @@ class HubWindow(QWidget):
     pretrade_requested = Signal(str, str, float, object)
     settings_saved = Signal()
     plan_edit_requested = Signal(str)
+    detail_requested = Signal(str)
     research_refresh_requested = Signal()
     flow_scan_requested = Signal()
 
@@ -73,23 +87,40 @@ class HubWindow(QWidget):
         self.pal = pal
         self.snap: Snapshot | None = None
         self.cfg = Config.load()
+        self._open: set[str] = set()          # folded parts the reader has flipped (render._fold)
+        self._alert_cat = "all"               # category shown on the alerts page
+        self._items: dict[str, QListWidgetItem] = {}
         self.setWindowTitle(L("分析中心 · Stock Desk", "Analysis hub · Stock Desk"))
         self.setStyleSheet(T.WINDOW_QSS)
-        self.resize(1120, 800)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(10, 6, 10, 10)
-        self.tabs = QTabWidget()
-        root.addWidget(self.tabs)
+        self.resize(1260, 820)
+        self.setMinimumSize(900, 520)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.nav = QListWidget()
+        self.nav.setObjectName("nav")
+        self.nav.setFixedWidth(188)
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        root.addWidget(self.nav)
+        self.stack = QStackedWidget()
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(12, 8, 10, 10)
+        bl.addWidget(self.stack)
+        root.addWidget(box, 1)
+        pages: dict[str, QWidget] = {}
 
-        # -- daily briefing
-        self.briefing = _browser()
-        self.briefing.anchorClicked.connect(
-            lambda u: self.plan_edit_requested.emit(u.toString()[5:]) if u.toString().startswith("plan:") else None)
-        self.tabs.addTab(self.briefing, L("每日简报", "Daily briefing"))
+        # -- today: what needs a look, and every alert
+        self.overview = pages["overview"] = self._page_browser("overview")
+        self.alerts = pages["alerts"] = self._page_browser("alerts")
 
-        # -- portfolio
-        w = QWidget()
+        # -- my holdings
+        self.briefing = pages["briefing"] = self._page_browser("briefing")
+        self.bases = pages["bases"] = self._page_browser("bases")
+
+        w = pages["portfolio"] = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
         bar.addWidget(QLabel(L("再平衡参考方法", "Rebalancing reference method")))
         self.method = QComboBox()
@@ -99,22 +130,16 @@ class HubWindow(QWidget):
         bar.addWidget(self.method)
         bar.addStretch(1)
         lay.addLayout(bar)
-        self.portfolio = _browser()
+        self.portfolio = self._page_browser("portfolio")
         lay.addWidget(self.portfolio)
-        self.tabs.addTab(w, L("组合优化", "Portfolio"))
 
-        # -- alerts
-        self.alerts = _browser()
-        self.alerts.anchorClicked.connect(self._alert_link)
-        self.tabs.addTab(self.alerts, L("行为提醒", "Behaviour alerts"))
-
-        # -- pre-trade check
-        w = QWidget()
+        w = pages["pretrade"] = QWidget()
         lay = QVBoxLayout(w)
-        lay.addWidget(_hint(L("下单前先在这里过一遍：输入你<b>打算</b>做的交易，程序用和“行为提醒”相同的规则检查它。"
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(_hint(L("下单前先在这里过一遍：输入你<b>打算</b>做的交易，程序用和“我的操作”类提醒相同的规则检查它。"
                               "这里不会下单，也没有任何下单功能。",
                               "Run a trade through here before you place it: enter the trade you <b>plan</b> to make and the program "
-                              "checks it with the same rules as \"Behaviour alerts\". It places no orders and has no order function.")))
+                              "checks it with the same rules as the \"My trading\" alerts. It places no orders and has no order function.")))
         form = QHBoxLayout()
         self.pt_symbol = QLineEdit()
         self.pt_symbol.setPlaceholderText(L("代码，如 NVDA", "Symbol, e.g. NVDA"))
@@ -143,73 +168,71 @@ class HubWindow(QWidget):
         lay.addLayout(form)
         self.pretrade = _browser()
         lay.addWidget(self.pretrade)
-        self.tabs.addTab(w, L("交易前检查", "Pre-trade check"))
 
-        # -- research
+        # -- the market
+        self.flow, pages["flow"] = self._page_with_button("flow", L("立即扫描", "Scan now"), self.flow_scan_requested)
+        self.playbook, pages["playbook"] = self._page_with_button("playbook", L("编辑我的预案…", "Edit my playbook…"), self._edit_playbook)
+        self.research, pages["research"] = self._page_with_button("research", L("刷新资讯", "Refresh news"), self.research_refresh_requested)
+        self.funds = pages["funds"] = self._page_browser("funds")
+        self.congress = pages["congress"] = self._page_browser("congress")
+
+        # -- setup
+        pages["sources"] = self._build_sources()
+
+        last = None
+        for key, sec in PAGES:
+            if sec != last:
+                head = QListWidgetItem(SECTIONS[sec])
+                head.setFlags(Qt.NoItemFlags)
+                head.setFont(T.font(8.5))
+                head.setForeground(QColor(T.DIM))
+                head.setSizeHint(QSize(0, 34 if last else 26))
+                self.nav.addItem(head)
+                last = sec
+            item = QListWidgetItem(TITLES[key])
+            item.setData(Qt.UserRole, key)
+            item.setSizeHint(QSize(0, 34))
+            self.nav.addItem(item)
+            self._items[key] = item
+            self.stack.addWidget(pages[key])
+        self.nav.currentItemChanged.connect(self._goto)
+        self.nav.setCurrentItem(self._items["overview"])
+
+    def _page_browser(self, page: str) -> QTextBrowser:
+        b = _browser()
+        b.anchorClicked.connect(lambda u, p=page: self._link(u, p))
+        return b
+
+    def _page_with_button(self, page: str, text: str, slot) -> tuple[QTextBrowser, QWidget]:
+        """A page whose one action sits in a bar above the text."""
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
         bar.addStretch(1)
-        rb = QPushButton(L("刷新资讯", "Refresh news"))
-        rb.clicked.connect(self.research_refresh_requested)
-        bar.addWidget(rb)
+        btn = QPushButton(text)
+        btn.clicked.connect(slot)
+        bar.addWidget(btn)
         lay.addLayout(bar)
-        self.research = _browser()
-        self.research.anchorClicked.connect(self._open_link)
-        lay.addWidget(self.research)
-        self.tabs.addTab(w, L("资讯 · 预测市场", "News · odds"))
-
-        # -- unusual-activity scan
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        bar = QHBoxLayout()
-        bar.addStretch(1)
-        fb = QPushButton(L("立即扫描", "Scan now"))
-        fb.clicked.connect(self.flow_scan_requested)
-        bar.addWidget(fb)
-        lay.addLayout(bar)
-        self.flow = _browser()
-        self.flow.anchorClicked.connect(self._open_link)
-        lay.addWidget(self.flow)
-        self.tabs.addTab(w, L("异动扫描", "Unusual-activity scan"))
-
-        # -- base tracker: every holding, left side and right side
-        self.bases = _browser()
-        self.tabs.addTab(self.bases, L("筑底跟踪", "Base tracker"))
-
-        # -- hedge funds and large holders
-        self.funds = _browser()
-        self.funds.anchorClicked.connect(self._open_link)
-        self.tabs.addTab(self.funds, L("对冲基金", "Hedge funds"))
-
-        # -- trades disclosed by members of Congress
-        self.congress = _browser()
-        self.congress.anchorClicked.connect(self._open_link)
-        self.tabs.addTab(self.congress, L("议员交易", "Congress trades"))
-
-        # -- drawdown playbook
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        bar = QHBoxLayout()
-        bar.addStretch(1)
-        pe = QPushButton(L("编辑我的预案…", "Edit my playbook…"))
-        pe.clicked.connect(self._edit_playbook)
-        bar.addWidget(pe)
-        lay.addLayout(bar)
-        self.playbook = _browser()
-        lay.addWidget(self.playbook)
-        self.tabs.addTab(w, L("预案", "Playbook"))
-
-        # -- sources / settings
-        self.tabs.addTab(self._build_sources(), L("数据源与设置", "Sources && settings"))
+        b = self._page_browser(page)
+        lay.addWidget(b)
+        return b, w
 
     def showEvent(self, e):
         win11.dark_titlebar(int(self.winId()))
         super().showEvent(e)
 
+    def _goto(self, item, _prev=None) -> None:
+        key = item.data(Qt.UserRole) if item is not None else None
+        if key in TABS:
+            self.stack.setCurrentIndex(TABS.index(key))
+
+    def page(self) -> str:
+        return TABS[self.stack.currentIndex()]
+
     def show_tab(self, name: str) -> None:
-        if name in TABS:
-            self.tabs.setCurrentIndex(TABS.index(name))
+        if name in self._items:
+            self.nav.setCurrentItem(self._items[name])
         self.show()
         self.raise_()
         self.activateWindow()
@@ -217,21 +240,51 @@ class HubWindow(QWidget):
     # ---- rendering
     def set_snapshot(self, snap: Snapshot) -> None:
         self.snap = snap
-        self._keep_scroll(self.briefing, render.private_html(L("每日简报", "daily briefing")) if T.PRIVATE else
-                          render.briefing_html(snap.briefing, self.pal, snap.refs, snap.plans, snap.bottoms))
-        self._render_portfolio()
-        self._keep_scroll(self.alerts, render.private_html(L("行为提醒", "behaviour alerts")) if T.PRIVATE else
-                          render.alerts_html(snap.alerts, snap, float(self.cfg.get("behavior.snooze_days", 7))))
-        self._keep_scroll(self.research, render.research_html(snap.news, snap.odds))
-        self._keep_scroll(self.flow, render.flow_html(snap.flow, self.pal, snap.rates))
+        for name in TABS:
+            self._render(name)
+        fresh = len(render.fresh_alerts(snap.alerts))
         hot = sum(1 for i in snap.flow.items if i.severity != "info") if snap.flow else 0
-        self.tabs.setTabText(TABS.index("flow"), L(f"异动扫描（{hot}）", f"Unusual-activity scan ({hot})") if hot else L("异动扫描", "Unusual-activity scan"))
-        self._keep_scroll(self.bases, render.bases_html(snap, self.pal))
-        self._keep_scroll(self.funds, render.funds_html(snap.funds, self.pal, {v.symbol for v in snap.tickers}))
-        self._keep_scroll(self.congress, render.congress_html(snap.congress, self.pal, {v.symbol for v in snap.tickers}))
-        self._keep_scroll(self.playbook, render.private_html(L("预案", "playbook")) if T.PRIVATE else render.playbook_html(snap.playbook, self.pal))
-        self.status.setHtml(render.sources_html(snap))
-        self.tabs.setTabText(TABS.index("alerts"), L(f"行为提醒（{len(snap.alerts)}）", f"Behaviour alerts ({len(snap.alerts)})") if snap.alerts else L("行为提醒", "Behaviour alerts"))
+        self._items["alerts"].setText(TITLES["alerts"] + (f"　{fresh}" if fresh else ""))
+        self._items["alerts"].setToolTip(L(f"近 24 小时中、高级别的提醒 {fresh} 条，共 {len(snap.alerts)} 条", f"{fresh} medium or high alerts in the last 24 hours, {len(snap.alerts)} in all"))
+        self._items["flow"].setText(TITLES["flow"] + (f"　{hot}" if hot else ""))
+
+    def _render(self, name: str, keep: bool = True) -> None:
+        """Rebuild one page from the current snapshot (``keep``: stay at the same scroll position)."""
+        snap = self.snap
+        if snap is None:
+            return
+        watch = {v.symbol for v in snap.tickers}
+        if name == "overview":
+            b, html = self.overview, render.overview_html(snap, self.pal)
+        elif name == "alerts":
+            b, html = self.alerts, render.private_html(L("提醒", "alerts")) if T.PRIVATE else \
+                render.alerts_html(snap.alerts, snap, float(self.cfg.get("behavior.snooze_days", 7)), self._open, self._alert_cat)
+        elif name == "briefing":
+            b, html = self.briefing, render.private_html(L("每日简报", "daily briefing")) if T.PRIVATE else \
+                render.briefing_html(snap.briefing, self.pal, snap.refs, snap.plans, snap.bottoms, self._open)
+        elif name == "bases":
+            b, html = self.bases, render.bases_html(snap, self.pal, self._open)
+        elif name == "portfolio":
+            return self._render_portfolio()
+        elif name == "flow":
+            b, html = self.flow, render.flow_html(snap.flow, self.pal, snap.rates, self._open)
+        elif name == "playbook":
+            b, html = self.playbook, render.private_html(L("预案", "playbook")) if T.PRIVATE else render.playbook_html(snap.playbook, self.pal)
+        elif name == "research":
+            b, html = self.research, render.research_html(snap.news, snap.odds)
+        elif name == "funds":
+            b, html = self.funds, render.funds_html(snap.funds, self.pal, watch)
+        elif name == "congress":
+            b, html = self.congress, render.congress_html(snap.congress, self.pal, watch)
+        elif name == "sources":
+            self.status.setText(render.sources_html(snap))
+            return
+        else:
+            return
+        if keep:
+            self._keep_scroll(b, html)
+        else:
+            b.setHtml(html)
 
     @staticmethod
     def _keep_scroll(browser: QTextBrowser, html: str) -> None:
@@ -246,23 +299,41 @@ class HubWindow(QWidget):
             self._keep_scroll(self.portfolio, render.portfolio_html(
                 self.snap, self.method.currentData(), self.pal, float(self.cfg.get("quant.rebalance_min_trade_pct", 1.0))))
 
-    def _alert_link(self, url: QUrl) -> None:
-        s = url.toString()
-        if s.startswith("snooze:"):
-            self.snooze_requested.emit(s[7:], float(self.cfg.get("behavior.snooze_days", 7)))
-        elif s.startswith("dismiss:"):
-            self.dismiss_requested.emit(s[8:])
+    def _link(self, url: QUrl, page: str) -> None:
+        """Every link of every page: open / close a folded part, narrow the alerts, jump to a page, open a chart or a
+        plan, postpone or dismiss an alert, or leave for the web."""
+        if url.scheme() in ("http", "https"):
+            QDesktopServices.openUrl(url)
+            return
+        head, _, arg = unquote(bytes(url.toEncoded()).decode("utf-8", "replace")).partition(":")
+        if head == "toggle":
+            self._open.symmetric_difference_update({arg})
+            self._render(page)
+        elif head == "cat":
+            self._alert_cat = arg
+            self._render("alerts", keep=False)
+        elif head == "page":
+            self.show_tab(arg)
+        elif head == "alert":                                 # from the overview: that alert, opened, on the alerts page
+            self._alert_cat = "all"
+            self._open.add("a:" + arg)
+            self._render("alerts", keep=False)
+            self.show_tab("alerts")
+            self.alerts.scrollToAnchor(arg)
+        elif head == "detail":
+            self.detail_requested.emit(arg)
+        elif head == "plan":
+            self.plan_edit_requested.emit(arg)
+        elif head == "snooze":
+            self.snooze_requested.emit(arg, float(self.cfg.get("behavior.snooze_days", 7)))
+        elif head == "dismiss":
+            self.dismiss_requested.emit(arg)
 
     def _edit_playbook(self) -> None:
         """Open the user's playbook file in their own editor (the program never writes actions into it)."""
         from .. import playbook
         playbook.ensure_template(["^GSPC", "^IXIC"])
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(playbook.path())))
-
-    @staticmethod
-    def _open_link(url: QUrl) -> None:
-        if url.scheme() in ("http", "https"):
-            QDesktopServices.openUrl(url)
 
     # ---- pre-trade
     def prefill_pretrade(self, symbol: str) -> None:
@@ -289,8 +360,10 @@ class HubWindow(QWidget):
         host = QWidget()
         lay = QVBoxLayout(host)
         lay.setSpacing(6)
-        self.status = QTextBrowser()
-        self.status.setMaximumHeight(120)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.RichText)
+        self.status.setContentsMargins(6, 4, 6, 4)
         lay.addWidget(self.status)
         lay.addWidget(_hint(L("本程序对所有数据源都是<b>只读</b>的：代码里没有任何下单 / 改单 / 撤单调用。"
                               "密码和 token 只保存在 Windows 凭据管理器里，不会写入任何文件或日志。",

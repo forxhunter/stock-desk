@@ -147,6 +147,11 @@ def test_engine_logs_and_alerts_every_step_for_holdings(env, monkeypatch):
     assert len(sent) == 1 and len(snap.base_log) == n                                     # one step per finished session
     page = render.bases_html(snap, T.Palette())
     assert "记录" in page and "AAA" in page and "怎么判断的" in page and "右侧" in page
+    folded = render.bases_html(snap, T.Palette(), set())              # in the hub: one row per stock until it is opened
+    assert "toggle:base:AAA" in folded and "toggle:bases:how" in folded and "计入评级的 4 项" not in folded and "完整公式" not in folded
+    assert "计入评级的 4 项" in render.bases_html(snap, T.Palette(), {"base:AAA"}) and "计入评级的 4 项" in page
+    over = render.overview_html(snap, T.Palette())                    # the first page names the stage and links to the chart
+    assert 'href="detail:AAA"' in over and "右侧突破" in over and "筑底失败" in over and "page:bases" in over
     lines = headless.base_lines(snap)
     assert any("AAA" in x and "颈线" in x for x in lines) and any("●" in x for x in lines)
     assert "【筑底跟踪】" in headless.digest(snap)[1]
