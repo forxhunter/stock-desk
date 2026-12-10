@@ -160,6 +160,44 @@ def test_engine_logs_and_alerts_every_step_for_holdings(env, monkeypatch):
     assert "CCC" in eng.build_snapshot().bases
 
 
+def test_a_buy_plan_puts_a_stock_that_is_not_held_under_the_tracker(env, monkeypatch):
+    from stockdesk import plans
+    from stockdesk.ui import render, theme as T
+    eng, market, store, _ = env
+    eng.cfg.set("alerts.base.enabled", True)
+    eng.cfg.set("alerts.bottoming.enabled", False)
+    idx = market.daily["SPY"].index
+    for sym, tail in (("AAA", RALLY), ("BBB", RALLY), ("CCC", np.r_[RALLY, [106, 108, 110, 112, 117]])):
+        b = _series(tail)
+        b.index = idx[-len(b):]
+        market.daily[sym] = b
+    monkeypatch.setattr(eng, "_final_close", lambda sym, now=None: (float(eng._daily[sym]["close"].iloc[-1]), eng._daily[sym].index[-1]))
+    snap = eng.refresh(force=True)
+    assert eng._base_symbols() == ["AAA", "BBB"] and "CCC" not in snap.bases       # watched, no plan: not tracked
+
+    plans.save("CCC", {"kind": "build", "no_add": False, "buy_below": [104.0], "exit_below": 100.0})
+    assert eng._base_symbols() == ["AAA", "BBB", "CCC"]                             # held first, then the buy plans
+    snap = eng.build_snapshot()
+    assert snap.get("CCC").qty == 0 and snap.bases["CCC"].stage == "right"
+    assert any(a.id.startswith("base:CCC:breakout:") for a in snap.alerts)          # the neckline step of the plan is announced
+    eng.cfg.set("alerts.base.fast", {"near_atr": 1000.0})                           # the fast check between two runs covers it too
+    assert set(eng.near_levels(now=(idx[-1] + pd.Timedelta(hours=20, minutes=10)).timestamp())) == {"AAA", "BBB", "CCC"}
+    over = render.overview_html(snap, T.Palette())
+    assert 'href="detail:CCC"' in over and "未跟踪" not in over
+    assert "未持仓 · 有买入计划" in render.bases_html(snap, T.Palette(), set())
+
+    eng.cfg.set("alerts.base.plans", False)                                         # the setting that turns it off
+    assert eng._base_symbols() == ["AAA", "BBB"]
+    eng.cfg.set("alerts.base.plans", True)
+    plans.save("CCC", {"kind": "reduce"})                                           # a plan to sell is no reason to track
+    assert eng._base_symbols() == ["AAA", "BBB"]
+    assert "未跟踪" in render.overview_html(eng.build_snapshot(), T.Palette())
+    plans.save("CCC", {"kind": "", "follow": "SPY"})                                # buy levels count without the kind,
+    assert eng._base_symbols() == ["AAA", "BBB", "CCC", "SPY"]                      # and so does the stock they are written in
+    plans.save("ZZZ", {"kind": "build", "buy_below": [10.0]})                       # not on the watchlist: no bars, not tracked
+    assert "ZZZ" not in eng._base_symbols()
+
+
 def test_fast_check_fetches_only_near_a_level_and_backs_off(env, monkeypatch):
     from stockdesk import headless, notify, remote
     from stockdesk.adapters.base import RateLimited

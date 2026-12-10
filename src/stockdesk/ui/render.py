@@ -1234,7 +1234,7 @@ def overview_html(snap: Snapshot | None, pal: T.Palette, now: float | None = Non
                 where = (f"{insight.gap(b.low, b.close)} / {insight.gap(b.neck, b.close) if b.neck == b.neck else '—'}"
                          if b.stage != "none" else _span("—", T.DIM))
             else:
-                stage, where = _span(L("未跟踪（未持仓）", "not tracked (not held)") if not v.qty else "—", T.DIM), _span("—", T.DIM)
+                stage, where = _span(L("未跟踪（未持仓，计划里没有买入）", "not tracked (not held, no buying in the plan)") if not v.qty else "—", T.DIM), _span("—", T.DIM)
             if not v.qty:
                 weight, upl = _span(L("未持仓", "not held"), T.DIM), ""
             elif private:
@@ -1309,9 +1309,9 @@ def bases_html(snap, pal: T.Palette, opened: set | None = None) -> str:
     f_s, w_s, n_s = qb.STUDY["solid"]
     f_w, w_w, n_w = qb.STUDY["weak"]
     f_a, _, n_a = qb.STUDY["all"]
-    out = [_note(L("每只持仓处在<b>左侧下跌 → 止跌观察 → 筑底中 → 右侧突破</b>的哪一步，按固定公式用<b>已收盘</b>的日线判断；每一步变化都记在下面的“记录”里并提醒。"
+    out = [_note(L("每只持仓、以及写了买入计划但还没持仓的股票，处在<b>左侧下跌 → 止跌观察 → 筑底中 → 右侧突破</b>的哪一步，按固定公式用<b>已收盘</b>的日线判断；每一步变化都记在下面的“记录”里并提醒。"
                    "关键位（50 / 200 日线、20 / 60 / 252 日收盘低点、支撑区、52 周高点）的破位和突破盘中就报。只是信号，不是买卖建议。",
-                   "Where each holding is in <b>left-side decline → stop → basing → right-side breakout</b>, judged by fixed formulas on <b>finished</b> daily bars; each step is "
+                   "Where each holding, and each stock you wrote a buy plan for without holding it, is in <b>left-side decline → stop → basing → right-side breakout</b>, judged by fixed formulas on <b>finished</b> daily bars; each step is "
                    "logged below and raises an alert. Breaks of key levels (50 / 200-day averages, 20 / 60 / 252-day closing lows, support zones, the 52-week high) are "
                    "reported intraday. Signals only, not recommendations."), T.AMBER)]
     if not bases:
@@ -1321,19 +1321,21 @@ def bases_html(snap, pal: T.Palette, opened: set | None = None) -> str:
     grade_col = {"solid": pal.up, "mixed": T.AMBER, "weak": T.SUB}
 
     rows = []
+    waiting = {p.symbol for p in (getattr(snap, "plans", None) or []) if not p.held and p.building}
     for sym, b in bases.items():
         st = (getattr(snap, "stock_levels", None) or {}).get(sym)
         ev = ""
+        why = (f' <span style="color:{T.DIM}; font-size:8.5pt;">{L("未持仓 · 有买入计划", "not held · buy plan")}</span>') if sym in waiting else ""
         if st is not None and st.broken:
             ev = _span(L("跌破 ", "below ") + esc(L("、", ", ").join(x.name for x in st.broken[:2])), pal.down)
         elif st is not None and st.reclaimed:
             ev = _span(L("站上 ", "above ") + esc(L("、", ", ").join(x.name for x in st.reclaimed[:2])), pal.up)
         graded = b.stage in ("basing", "right")
         neck = f"{insight.num(b.neck)}{_br(insight.gap(b.neck, b.close))}" if b.neck == b.neck and b.stage != "none" else "—"
-        rows.append(f"<tr><td {_TD}><b>{esc(sym)}</b></td><td {_TD}>{_span(esc(b.label), stage_col[b.stage], True)}</td>"
+        rows.append(f"<tr><td {_TD}><b>{esc(sym)}</b>{why}</td><td {_TD}>{_span(esc(b.label), stage_col[b.stage], True)}</td>"
                     f"<td {_TD} align='right'>{insight.num(b.close)}</td>"
                     f"<td {_TD} align='right'>{insight.num(b.low)}{_br(f'{b.low_date:%m-%d}' + L('，', ', ') + insight.gap(b.low, b.close))}</td>"
-                    f"<td {_TD} align='right'>-{b.drop_pct:.0f}%</td><td {_TD} align='right'>{neck}</td>"
+                    f"<td {_TD} align='right'>-{max(b.drop_pct, 0.0):.0f}%</td><td {_TD} align='right'>{neck}</td>"
                     f"<td {_TD}>{(_span(f'{b.core}/4 ' + esc(b.grade_text), grade_col[b.grade], True)) if graded else _span('—', T.DIM)}</td><td {_TD}>{ev}</td></tr>")
     head = "".join(f"<th {_TH}>{x}</th>" for x in (L("股票", "Stock"), L("阶段", "Stage"), L("收盘", "Close"), L("这一轮低点", "Low of the decline"),
                                                     L("自高点", "From peak"), L("颈线", "Neckline"), L("真假检验", "True-or-false"), L("今天的关键位", "Key levels today")))

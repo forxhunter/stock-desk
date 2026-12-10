@@ -1386,12 +1386,30 @@ class Engine:
                                  {"score": st.score, "vol_score": st.vol_score, "base_low": st.base_low, "brief": brief.bottom(sym, st, need)}))
         return out
 
-    # ------------------------------------------------------------------ base tracker: every held stock, both sides
+    # ------------------------------------------------------------------ base tracker: every held stock and every buy plan, both sides
     def _base_cfg(self) -> dict:
         return dict(self.cfg.get("alerts.base", {}) or {})
 
+    def _buy_plans(self, watch: list[str]) -> dict[str, str]:
+        """Watched stocks with a plan to buy -> the stock its levels are written in ("" = the stock itself).
+
+            a plan to buy:  kind = build, or buy_below is filled in and kind is not reduce
+
+        The neckline and the low of the base are steps of such a plan (add above the one, void under the other), so
+        the tracker follows these stocks whether or not they are held."""
+        out: dict[str, str] = {}
+        try:
+            for sym, p in plans.load().items():
+                kind = str(p.get("kind") or "")
+                if sym in watch and kind != "reduce" and (kind == "build" or p.get("buy_below")):
+                    out[sym] = str(p.get("follow") or "").upper()
+        except Exception:
+            log.exception("reading plans failed")
+        return out
+
     def _base_symbols(self, positions: dict[str, Position] | None = None) -> list[str]:
-        """The stocks the base tracker follows: everything held (the whole watchlist when nothing is, or by setting)."""
+        """The stocks the base tracker follows: everything held (the whole watchlist when nothing is, or by setting),
+        and the watched stocks with a buy plan that are not held (``alerts.base.plans``)."""
         c = self._base_cfg()
         if not c.get("enabled", True):
             return []
@@ -1401,9 +1419,12 @@ class Engine:
         held = [s for s in watch if positions.get(s) is not None and positions[s].qty]
         syms = watch if str(c.get("scope", "holdings")) == "watchlist" or not held else held
         syms = list(syms)
+        planned = self._buy_plans(watch) if c.get("plans", True) else {}
+        syms += [s for s in planned if s not in syms]    # a buy plan for a stock that is not held (yet)
         for k, r in self._references().items():          # the home listing of a tracked stock
             if k in syms:
                 syms.append(r["symbol"])
+        syms += [f for f in planned.values() if f]       # ... and the stock a buy plan's levels are written in
         syms += [str(x) for x in (c.get("symbols") or [])]
         return [x for x in dict.fromkeys(syms) if x and not x.startswith("^")]
 

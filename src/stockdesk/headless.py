@@ -136,8 +136,8 @@ def base_lines(snap: Snapshot, now: float | None = None) -> list[str]:
     """One line per tracked stock (stage, low, neckline, grade), then the journal entries of the last two days."""
     out = []
     for sym, b in (getattr(snap, "bases", None) or {}).items():
-        line = L(f"  {sym}：{b.label}，收盘 {_px(b.close)}，这一轮低点 {_px(b.low)}（{b.low_date:%m-%d}，自高点 -{b.drop_pct:.0f}%）",
-                 f"  {sym}: {b.label}, close {_px(b.close)}, low of the decline {_px(b.low)} ({b.low_date:%m-%d}, -{b.drop_pct:.0f}% from the peak)")
+        line = L(f"  {sym}：{b.label}，收盘 {_px(b.close)}，这一轮低点 {_px(b.low)}（{b.low_date:%m-%d}，自高点 -{max(b.drop_pct, 0.0):.0f}%）",
+                 f"  {sym}: {b.label}, close {_px(b.close)}, low of the decline {_px(b.low)} ({b.low_date:%m-%d}, -{max(b.drop_pct, 0.0):.0f}% from the peak)")
         if b.stage in ("basing", "right") and b.neck == b.neck:
             line += L(f"，颈线 {_px(b.neck)}（{insight.gap(b.neck, b.close)}），真假检验 {b.core}/4 {b.grade_text}",
                       f", neckline {_px(b.neck)} ({insight.gap(b.neck, b.close)}), tests {b.core}/4 {b.grade_text}")

@@ -30,9 +30,11 @@ alerts:
     min_volume_score: 2         # 放量见底 / 放量上涨确认 / 涨时量大于跌时量，三项里至少成立几项
     min_drawdown_pct: 20.0      # 距 52 周高点至少跌这么多才谈得上“筑底”
     require: {}                 # 个别股票额外要求成立的条件，例如 {INTC: [vol_follow]} = 还必须出现“放量上涨确认”才提醒
-  base:                         # 筑底跟踪（完整公式和历史统计在 src/stockdesk/quant/base.py 顶部）：每只持仓处在 左侧下跌 / 止跌观察 / 筑底中 / 右侧突破 的哪一步
+  base:                         # 筑底跟踪（完整公式和历史统计在 src/stockdesk/quant/base.py 顶部）：每只持仓（以及写了买入计划但还没持仓的股票）处在 左侧下跌 / 止跌观察 / 筑底中 / 右侧突破 的哪一步
     enabled: true
     scope: holdings             # holdings = 所有持仓（没有持仓数据时用整个自选）；watchlist = 自选里的全部
+    plans: true                 # 自选里写了买入计划（kind: build，或填了 buy_below 且不是 kind: reduce）但没有持仓的股票也跟踪：
+                                # 突破颈线、跌破低点本来就是这类计划里的步骤；计划按别的股票定价（follow）时那只也跟踪。false = 只按 scope
     symbols: []                 # 额外要跟踪的代码
     intraday: true              # 关键位的破位 / 突破在盘中就提醒（正文会注明“未收盘确认”）；false = 只看收盘。阶段变化一律按收盘判断
     email_min_severity: warn    # warn = 左侧破位、再创新低、右侧突破、突破失效、筑底失败都发邮件；info 级（止跌观察、颈线形成）只记在页面和日报里
