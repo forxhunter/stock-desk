@@ -390,7 +390,7 @@ def test_polymarket_adapter_get_only_public_endpoints():
         if "public-search" in url:
             raise base.AdapterError("HTTP 500")
         if "prices-history" in url:
-            return 200, {}, json.dumps({"history": [{"t": 1, "p": 0.5}, {"t": 2, "p": 0.62}]}).encode()
+            return 200, {}, json.dumps({"data": [{"timestamp": 1, "price": 0.5}, {"timestamp": 2, "price": 0.62}]}).encode()
         if "/markets?slug=" in url:
             return 200, {}, json.dumps([_market("20", "Pinned?", 0.11, 1)]).encode()
         raise AssertionError(url)
@@ -403,7 +403,7 @@ def test_polymarket_adapter_get_only_public_endpoints():
     assert by["1"].label == "美联储" and by["1"].history == [0.5, 0.62]
     assert by["7"].tickers == ["NVDA"]
     assert len(ad.errors) == 1                      # one keyword failed, the rest still worked
-    assert all(u.startswith(("https://gamma-api.polymarket.com/", "https://clob.polymarket.com/prices-history")) for u in urls)
+    assert all(u.startswith(("https://gamma-api.polymarket.com/", "https://data-api.polymarket.com/v2/prices-history")) for u in urls)
 
     def down(url, **kw):
         raise base.AdapterUnavailable("offline")
@@ -426,7 +426,7 @@ def test_polymarket_follows_watchlist():
                   "Fed": [_market("f1", "Fed cuts?", 0.6, 700)]}.get(q, [])
             return 200, {}, json.dumps({"events": [{"slug": q, "title": "", "closed": False, "markets": mk}]}).encode()
         if "prices-history" in url:
-            return 200, {}, json.dumps({"history": []}).encode()
+            return 200, {}, json.dumps({"data": []}).encode()
         raise AssertionError(url)
 
     kws = [{"q": "Fed"}, {"q": "Tesla", "tickers": ["TSLA"]}]

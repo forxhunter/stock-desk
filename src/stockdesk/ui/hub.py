@@ -271,7 +271,7 @@ class HubWindow(QWidget):
         elif name == "playbook":
             b, html = self.playbook, render.private_html(L("预案", "playbook")) if T.PRIVATE else render.playbook_html(snap.playbook, self.pal)
         elif name == "research":
-            b, html = self.research, render.research_html(snap.news, snap.odds)
+            b, html = self.research, render.research_html(snap.news, snap.odds, pm=snap.pm)
         elif name == "funds":
             b, html = self.funds, render.funds_html(snap.funds, self.pal, watch)
         elif name == "congress":

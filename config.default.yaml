@@ -96,7 +96,7 @@ notify:
     smtp_port: 587              # 587 = STARTTLS，465 = SSL
     username: ""
     details: false              # true = 邮件末尾附上每条提醒的完整分析；默认只发按重要程度排好的简报
-    kinds: [bottoming, plan_level, flow, index_level, congress, range, rates]   # 哪些提醒发邮件：筑底信号、到达你在计划里写的价位、异动扫描（只发高级别）、大盘关键位破位、议员交易、震荡区间上下沿
+    kinds: [bottoming, plan_level, flow, index_level, congress, range, rates, odds]   # 哪些提醒发邮件：筑底信号、到达你在计划里写的价位、异动扫描（只发高级别）、大盘关键位破位、议员交易、震荡区间上下沿、利率与资金面、Polymarket 个股大额下注（只发“留意”以上）
 
 briefing:                       # 每日简报（分析中心第一页）
   cooloff_days: 5               # 卖出后多少个交易日内算“冷静期”
@@ -251,12 +251,31 @@ rates:
   scan_minutes: 60
   move_bp: 10                   # 10 年或 30 年收益率单日变动超过这么多个基点时提醒
   alert_normal: false           # true = “一般”的拍卖也提醒；默认只提醒疲弱 / 强劲的
+  liquidity:                    # 系统资金：隔夜利率（EFFR / SOFR）、逆回购、常备回购、财政部现金账户（纽约联储、财政部公开数据，说明见 src/stockdesk/liquidity.py）
+    enabled: true               # 历史上不能区分筑底真假、也不能预测大盘一个月走势，所以只作背景和资金面紧张提醒，不计入评级
+    stress_bp: 5                # SOFR 比美联储利率上限高出至少这么多个基点时提醒
+    srf_bn: 10                  # 5 天内常备回购单日用量至少这么多（十亿美元）时提醒
+    drain_bn: 150               # 财政部现金账户 + 逆回购 20 个交易日合计增加至少这么多（十亿美元）时提醒（不发邮件）
+
+# Polymarket 个股盘口（分析中心 → 资讯）：按股票代码找自选股的预测市场（当日涨跌、触及价位、收盘区间、年末市值），
+# 每天记录一次概率，并提醒大额下注。只读公开行情，不下注。说明见 src/stockdesk/pmstock.py。
+pmstock:
+  enabled: true
+  scan_minutes: 15
+  window_hours: 24              # 同一钱包在同一市场同一方向累计多长时间
+  big_usd: 1000                 # 累计至少这么多美元，且至少是该市场 24 小时成交的 share_pct%，才算大额
+  share_pct: 10
+  warn_usd: 5000                # 达到这个金额升为“留意”（只有“留意”以上发邮件）
+  extreme_price: 0.95           # 高于这个价格的买入（吃几乎确定的结果）不计
+  keep_days: 90                 # 概率记录保留多少天
+  email_min_severity: warn
 
 # 对冲基金与大户（分析中心 → 对冲基金）：CFTC 期货持仓、FINRA 空头、SEC 13F / Form 4 / 13D / 13G。
 # 都是公开记录，都有延迟，每条都写明数据截至哪天。说明见 src/stockdesk/funds.py 顶部。
 funds:
   enabled: true
-  scan_minutes: 60              # 多久看一次；各部分另有自己的间隔（CFTC 6 小时、卖空成交 3 小时、空头仓位 12 小时、SEC 4–12 小时）
+  scan_minutes: 30              # 多久看一次；各部分另有自己的间隔（CFTC 6 小时、卖空成交 3 小时、空头仓位 12 小时、13F 12 小时）
+  issuers_minutes: 30           # 内部人 Form 4、13D / 13G 多久查一次。SEC 收到后几分钟就能查到，但规定是交易后 2 个工作日内报送，所以最快也晚 0–2 天
   sec_contact: ""               # SEC 要求请求里写明联系方式（通常是邮箱），不填则 13F 和内部人交易内容不读取；只发给 sec.gov
   cftc_extreme: 95              # 杠杆基金净仓位到近 3 年的这个分位以上（或 100 减它以下）时提醒
   shvol_z: 2.5                  # 每日卖空占比比自身 20 天平均高出几个标准差时提醒（不发邮件）

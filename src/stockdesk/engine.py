@@ -11,7 +11,7 @@ from typing import Callable
 
 import pandas as pd
 
-from . import brief, briefing, congress, credentials, depth, flow, funds, insight, notify, paths, plans, playbook, treasury
+from . import brief, briefing, congress, credentials, depth, flow, funds, insight, liquidity, notify, paths, plans, playbook, pmstock, treasury
 from .adapters import congress as congress_src
 from .adapters.base import AdapterError, AdapterUnavailable, BrokerAdapter, RateLimited
 from .adapters.ibkr_cp import IbkrClientPortalAdapter
@@ -115,6 +115,7 @@ class Snapshot:
     rates: dict | None = None                                     # Treasury yields and recent auctions
     depth: dict | None = None                                     # S&P depth from free data (activity, spread, option walls)
     funds: dict | None = None                                     # hedge-fund positioning and filings (CFTC / FINRA / SEC)
+    pm: dict | None = None                                        # Polymarket markets on the watched stocks and large bets (pmstock.py)
     bases: dict[str, qbase.Base] = field(default_factory=dict)    # symbol -> stage of its base (quant/base.py)
     stock_levels: dict[str, keylevels.IndexState] = field(default_factory=dict)   # symbol -> key levels and today's breaks
     base_log: list[dict] = field(default_factory=list)            # journal of stage changes and breaks, newest last
@@ -169,6 +170,7 @@ class Engine:
         self._rates: dict | None = self.store.get_meta("rates:report", None)
         self._depth: dict | None = self.store.get_meta("depth:spx", None)
         self._funds: dict | None = self.store.get_meta("funds:report", None)
+        self._pm: dict | None = self.store.get_meta("pmstock:report", None)
         self._stock_opts: dict = self.store.get_meta("depth:stocks", {}) or {}     # symbol -> option summary
         self._intr_long: dict[str, pd.DataFrame] = {}     # 60 days of 15-minute bars for the tracked stocks
         self._intr_long_at = 0.0
@@ -650,6 +652,13 @@ class Engine:
             curve = treasury.fetch_curve(y - 1, **kw) + treasury.fetch_curve(y, **kw)
             auctions = treasury.assess(treasury.parse(treasury.fetch_auctions(**kw, size=80)), curve)
             rep = {"ts": time.time(), "summary": treasury.curve_summary(curve), "auctions": [a.to_dict() for a in auctions[-12:]]}
+            lc = self.cfg.get("rates.liquidity", {}) or {}
+            if lc.get("enabled", True):
+                try:
+                    rep["liquidity"] = liquidity.summary(liquidity.fetch(**kw), lc)
+                except AdapterError as e:
+                    rep["liquidity"] = (self._rates or {}).get("liquidity")
+                    rep["liquidity_error"] = str(e)
             self._rates = rep
             self.store.set_meta("rates:report", rep)
             self._status["rates"] = ("ok", L(f"美债数据：正常（收益率曲线到 {rep['summary']['date'] if rep['summary'] else '—'}，最近拍卖 {auctions[-1].date if auctions else '—'}）",
@@ -682,6 +691,17 @@ class Engine:
                                   "Not a prediction and not a recommendation.")])
             out.append(Alert(f"rates:auction:{a.cusip}:{a.date}", "rates", "", "warn" if a.verdict != "normal" else "info", title, body,
                              {"brief": lines[1:] + ([treasury.curve_line(rep.get("summary"))] if rep.get("summary") else [])}))
+        lq = rep.get("liquidity") or {}
+        for key, sev in lq.get("warn") or []:
+            day = lq.get("srf_date") if key == "srf" else lq.get("sofr_date", lq.get("date")) if key == "sofr" else lq.get("tga_date")
+            title = {"sofr": L(f"资金面偏紧：SOFR 比美联储利率上限高 {lq.get('sofr_top_bp', 0):+d}bp", f"Funding tight: SOFR {lq.get('sofr_top_bp', 0):+d}bp above the Fed's ceiling"),
+                     "srf": L(f"银行在用美联储常备回购：5 天内最多一天 ${lq.get('srf_max5', 0):,.1f}bn", f"Banks used the Fed's standing repo: up to ${lq.get('srf_max5', 0):,.1f}bn a day in 5 days"),
+                     "drain": L(f"财政部现金账户 + 逆回购 20 个交易日抽走 ${lq.get('drain20', 0):,.0f}bn", f"Treasury cash + reverse repo drained ${lq.get('drain20', 0):,.0f}bn in 20 sessions")}[key]
+            body = "\n".join([liquidity.line(lq), L("意味着：", "What it means: ") + liquidity.MEANING[key], liquidity.BASIS,
+                              L("数据来自纽约联储和美国财政部，晚一个工作日。不是预测，也不是买卖建议。",
+                                "Data from the New York Fed and the US Treasury, one business day old. Not a prediction and not a recommendation.")])
+            out.append(Alert(f"rates:liq:{key}:{day}", "rates", "", sev, title, body,
+                             {"brief": [liquidity.line(lq), L("意味着：", "What it means: ") + liquidity.MEANING[key]]}))
         s = rep.get("summary") or {}
         big = [k for k in ("10 Yr", "30 Yr") if abs(s.get(k + " chg") or 0) >= float(self.cfg.get("rates.move_bp", 10))]
         if big:
@@ -693,6 +713,67 @@ class Engine:
                     if up else L("长端利率急降，多见于避险或增长担忧", "A sharp fall in long rates is usually flight to safety or growth worries"))
             out.append(Alert(f"rates:move:{k}:{s['date']}", "rates", "", "warn", title,
                              treasury.curve_line(s) + "\n" + mean, {"brief": [treasury.curve_line(s), L("意味着：", "What it means: ") + mean]}))
+        return out
+
+    # ------------------------------------------------------------------ Polymarket bets on the watched stocks
+    def _pm_cfg(self) -> dict:
+        return pmstock.settings(self.cfg.get("pmstock", {}) or {})
+
+    def pm_due(self) -> bool:
+        c = self._pm_cfg()
+        if not c["enabled"]:
+            return False
+        age = self.store.meta_age("pmstock:at")
+        return age is None or age > float(c["scan_minutes"]) * 60
+
+    def _pm_symbols(self) -> list[str]:
+        """Held stocks first (they need not be on the watchlist), then the watchlist, then the two index funds."""
+        held = [p.symbol for p in self._broker_positions() if p.qty]
+        return list(dict.fromkeys(funds.us_symbols(held) + funds.us_symbols(self.watchlist.symbols()) + ["SPY", "QQQ"]))
+
+    def scan_pm(self, getter=None) -> dict | None:
+        """Polymarket markets tagged with each watched ticker, the day's odds on record, and large bets."""
+        kw = {"getter": getter} if getter is not None else {}
+        c = self._pm_cfg()
+        try:
+            rec = self.store.get_meta("pmstock:log", {}) or {}
+            ms, bs, rec, errors = pmstock.scan(self._pm_symbols(), rec, c, **kw)
+            self.store.set_meta("pmstock:log", rec)
+            rep = pmstock.to_dict(ms, bs, time.time(), errors)
+            rep["summary"] = pmstock.summary(ms)
+            self._pm = rep
+            self.store.set_meta("pmstock:report", rep)
+            self._status["pmstock"] = ("ok", L(f"Polymarket 个股盘口：正常（{len({m.symbol for m in ms})} 只股票、{len(ms)} 个市场，24 小时大额 {len(bs)} 笔）",
+                                               f"Polymarket stock markets: OK ({len({m.symbol for m in ms})} stocks, {len(ms)} markets, {len(bs)} large bet(s) in 24 hours)"))
+        except AdapterError as e:
+            self._status["pmstock"] = ("off", L(f"Polymarket 个股盘口：{e}（显示上次结果）", f"Polymarket stock markets: {e} (showing the last result)"))
+        except Exception as e:
+            self._status["pmstock"] = ("error", L(f"Polymarket 个股盘口：内部错误 {type(e).__name__}", f"Polymarket stock markets: internal error {type(e).__name__}"))
+            log.exception("pmstock failed")
+        self.store.set_meta("pmstock:at", time.time())
+        return self._pm
+
+    def _pm_alerts(self) -> list[Alert]:
+        rep = self._pm
+        c = self._pm_cfg()
+        if not rep or not c["enabled"]:
+            return []
+        _, bs = pmstock.from_dict(rep)
+        cut = time.time() - float(c["window_hours"]) * 3600
+        out = []
+        for b in bs:
+            if b.last < cut:
+                continue
+            line = pmstock.bet_line(b)
+            act = L("押", "bet on") if b.side == "BUY" else L("卖出", "sold")
+            title = L(f"{b.symbol} Polymarket 大额下注：{act}“{b.outcome}”约 ${b.usd:,.0f}", f"{b.symbol} Polymarket large bet: {act} '{b.outcome}' for about ${b.usd:,.0f}")
+            body = "\n".join([line, L(f"判断：同一钱包 {int(c['window_hours'])} 小时内在同一市场同一方向累计不少于 ${b.threshold:,.0f}（取 ${float(c['big_usd']):,.0f} 和该市场 24 小时成交的 {float(c['share_pct']):.0f}% 中较大的）。",
+                                         f"Rule: one wallet, one side of one market, at least ${b.threshold:,.0f} within {int(c['window_hours'])} hours (the larger of ${float(c['big_usd']):,.0f} "
+                                         f"and {float(c['share_pct']):.0f}% of the market's 24-hour volume)."),
+                               L("个股预测市场很小，几千美元就能明显推动价格；这是下注，不是预测，也不是买卖建议。",
+                                 "Single-stock prediction markets are small and a few thousand dollars moves them; this is a bet, not a forecast and not a recommendation."),
+                               b.event and f"https://polymarket.com/event/{b.event}" or ""])
+            out.append(Alert(b.id, "odds", b.symbol, b.severity, title, body.strip(), {"brief": [line]}))
         return out
 
     # ------------------------------------------------------------------ hedge funds and large holders (public records)
@@ -846,7 +927,7 @@ class Engine:
         run("cftc", 6, cftc)
         run("shvol", 3, shvol)
         run("si", 12, short_int)
-        run("issuers", 4, issuers)
+        run("issuers", float(self.cfg.get("funds.issuers_minutes", 30)) / 60, issuers)
         if contact:
             run("f13", 12, f13)
             if rep.pop("_f13_again", False):      # more filings left: due again at the next scan
@@ -1277,13 +1358,14 @@ class Engine:
         try:
             self._extra_alerts = (self._index_alerts(snap) + self._bases(snap, positions) + self._bottoming(snap) + self._plan_alerts(snap)
                                   + self._range_alerts(snap) + self._flow_alerts() + self._congress_alerts(snap)
-                                  + self._rates_alerts(snap) + self._funds_alerts(snap))
+                                  + self._rates_alerts(snap) + self._funds_alerts(snap) + self._pm_alerts())
         finally:
             self._building = None
         self._playbook(snap)
         snap.rates = self._rates if self.cfg.get("rates.enabled", True) else None
         snap.depth = self._depth
         snap.funds = self._funds if self.cfg.get("funds.enabled", True) else None
+        snap.pm = self._pm if self._pm_cfg()["enabled"] else None
         snap.flow = self._flow if self.cfg.get("flow.enabled", True) else None
         snap.congress = self._cg if self.cfg.get("congress.enabled", True) else None
         self._behaviour(snap, positions, prices)
@@ -2175,8 +2257,10 @@ class Engine:
         cgs = [a for a in todo if a.kind == "congress" and ranks.get(a.severity, 0) >= cg_min][:cg_left]
         fd_min = ranks.get(str(self.cfg.get("funds.email_min_severity", "warn")), 1)
         bs_min = ranks.get(str(self.cfg.get("alerts.base.email_min_severity", "warn")), 1)
+        pm_min = ranks.get(str(self._pm_cfg()["email_min_severity"]), 1)
         todo = [a for a in todo if a.kind not in ("flow", "congress") and not (a.kind == "funds" and ranks.get(a.severity, 0) < fd_min)
                 and not (a.kind == "bottoming" and ranks.get(a.severity, 0) < bs_min)
+                and not (a.kind == "odds" and ranks.get(a.severity, 0) < pm_min)
                 and not (a.kind == "index_level" and ranks.get(a.severity, 0) < idx_min)] + flows + cgs
         if not todo:
             self._status.setdefault("email", ("ok", L(f"邮件提醒：已开启（发往 {s['to']}）", f"E-mail alerts: on (sending to {s['to']})")))

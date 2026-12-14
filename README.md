@@ -38,6 +38,8 @@ English and Chinese interface · [中文说明](README.zh-CN.md)
 **Unusual-activity scan, every 10 minutes**
 
 - **Polymarket**: large bets (one trade ≥ $50k), one wallet piling into one side, one-sided flow, bets that are large relative to the market's volume, one-hour price jumps. Sports are skipped, and so are 95 %+ "yield" bets, which carry little information.
+- **Polymarket markets on your own stocks** (found by ticker tag: daily up / down, price hits, closing ranges, market cap): the odds recorded once a day, and a bet flagged when one wallet puts at least $1,000 and 10 % of the market's 24-hour volume on one side within a day. These markets are small, which is why the general scan above never sees them.
+- **System liquidity**: EFFR and SOFR against the Fed's ceiling, overnight reverse repo, standing repo use and the Treasury's cash account (New York Fed and Treasury public data), with an alert when overnight funding is tight. In the 2015–2026 count none of these figures told real bases from false ones or the next month of the S&P 500, so they are background and never change a grade.
 - **Options**: contracts trading several times their open interest with real premium behind them.
 - **Futures**: index, bond, oil, gold and VIX moves beyond two standard deviations.
 - Markets that mention a stock on your watchlist are ranked first. Each hit lists the rule it tripped and a short note on how to read it.

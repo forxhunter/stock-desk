@@ -22,7 +22,7 @@ from .briefing import RANGE_TEXT
 from .engine import Engine, Snapshot
 
 log = logging.getLogger("stockdesk.headless")
-MAIL_KINDS = ("bottoming", "plan_level", "flow", "index_level", "congress", "range", "rates", "funds")
+MAIL_KINDS = ("bottoming", "plan_level", "flow", "index_level", "congress", "range", "rates", "funds", "odds")
 
 
 def _px(x: float) -> str:
@@ -69,8 +69,8 @@ def digest(snap: Snapshot, now: float | None = None) -> tuple[str, str]:
 
     bl = base_lines(snap, now)
     if bl:
-        out += ["", L("【筑底跟踪】（按已收盘的日线判断阶段；真假检验 4 项里成立 3 项以上的突破，历史上 20% 失败，0–1 项的 38% 失败、62% 守住）",
-                      "[Base tracker] (stage judged on finished daily bars; breakouts with 3+ of the 4 tests failed 20% of the time in the past, those with 0-1 failed 38% and held 62%)")] + bl
+        out += ["", L("【筑底跟踪】（按已收盘的日线判断阶段；真假检验 4 项里成立 3 项以上的突破，历史上 20% 失败，0–2 项的 35% 失败、65% 守住）",
+                      "[Base tracker] (stage judged on finished daily bars; breakouts with 3+ of the 4 tests failed 20% of the time in the past, those with 0-2 failed 35% and held 65%)")] + bl
 
     if snap.plans:
         out += ["", L("【你的计划】（价位是你自己写的）", "[Your plans] (the levels are ones you wrote yourself)")]
@@ -202,6 +202,8 @@ def tick(engine: Engine | None = None, now: float | None = None) -> Snapshot:
         e.scan_flow()
     if e.rates_due():
         e.scan_rates()
+    if e.pm_due():
+        e.scan_pm()
     if e.funds_due():
         e.scan_funds()
     if e.congress_due():

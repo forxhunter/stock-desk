@@ -75,12 +75,12 @@ def main() -> None:
         print(line(f"  {t} holds", k[k[t] == True]))        # noqa: E712
         print(line(f"  {t} does not", k[k[t] == False]))    # noqa: E712
     print("\ngrade")
-    for g in ("solid", "mixed", "weak"):
+    for g in ("solid", "weak"):
         print(line(f"  {g}", k[k.grade == g]))
     half = k.date.sort_values().iloc[len(k) // 2]
     for name, part in ((f"up to {half:%Y-%m}", k[k.date <= half]), (f"after {half:%Y-%m}", k[k.date > half])):
         print(f"\n{name}")
-        for g in ("solid", "mixed", "weak"):
+        for g in ("solid", "weak"):
             print(line(f"  {g}", part[part.grade == g]))
     print("\nby year: share that failed within 42 bars, solid against weak")
     for y, part in k.groupby(k.date.dt.year):

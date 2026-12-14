@@ -437,7 +437,7 @@ def test_notify_send_uses_only_the_configured_account(monkeypatch):
                             ("send", "me@example.com", "bot@example.com", "标题")]
     with pytest.raises(notify.NotifyError):
         notify.send(notify.settings({"enabled": True}), "x", "y", smtp_factory=FakeSMTP, secret="z")
-    assert notify.settings({})["enabled"] is False and notify.settings({})["kinds"] == ["bottoming", "plan_level", "flow", "index_level", "congress", "range", "rates", "funds"]
+    assert notify.settings({})["enabled"] is False and notify.settings({})["kinds"] == ["bottoming", "plan_level", "flow", "index_level", "congress", "range", "rates", "funds", "odds"]
 
 
 def test_build_plan_levels_raise_alerts(env, monkeypatch, tmp_path):

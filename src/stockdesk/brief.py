@@ -213,6 +213,9 @@ def day_points(snap) -> list[str]:
     from . import treasury
     if rates.get("summary"):
         out.append(treasury.curve_line(rates["summary"]))
+    if rates.get("liquidity"):
+        from . import liquidity as _liq
+        out.append(_liq.line(rates["liquidity"]))
     last = (rates.get("auctions") or [])[-1:]
     if last:
         a = last[0]

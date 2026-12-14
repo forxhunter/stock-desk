@@ -842,7 +842,7 @@ def _stage(key) -> str:
 
 def _grade(key) -> str:
     from .quant import base as qb
-    return qb.GRADES.get(key or "weak", str(key))
+    return qb.GRADES.get("weak" if key in (None, "", "mixed") else key, str(key))      # "mixed": a grade stored before 2026-12-11
 
 
 def base_lines(b) -> list[str]:

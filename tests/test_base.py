@@ -61,10 +61,10 @@ def test_transitions_name_each_step_and_a_failed_base():
 def test_grade_counts_only_the_core_tests():
     quick = base.state(_series(np.r_[np.linspace(101, 108, 4), [104.5], np.linspace(106, 110, 3)]))
     assert quick.stage == "right" and quick.test("time") is False and quick.test("retrace") is False
-    assert quick.grade == "weak" and quick.core <= 1
+    assert quick.grade == "weak" and quick.core <= 2
     slow = _series(np.r_[np.linspace(101, 125, 14), np.linspace(124, 117, 6), np.linspace(118, 150, 30)])
     st = base.state(slow)
-    assert st.test("time") and st.test("retrace") and st.core >= 2 and st.grade in ("solid", "mixed")
+    assert st.test("time") and st.test("retrace") and st.core >= 2 and st.grade == ("solid" if st.core >= 3 else "weak") and "mixed" not in base.GRADES
     assert sum(1 for k, ok, _ in st.tests if k in base.CORE and ok) == st.core
     assert all(len(v) == 3 for v in base.STUDY.values()) and base.STUDY["solid"][0] < base.STUDY["weak"][0]
 
@@ -266,8 +266,8 @@ def test_weak_grade_is_named_little_evidence_and_shows_how_often_it_held():
     b = base.state(_series(np.r_[np.linspace(101, 108, 4), np.linspace(107, 103, 3), np.linspace(104, 110, 3)]))
     assert b.stage == "right" and b.grade == "weak" and b.grade_text == "证据不足"
     text = "\n".join(insight.base_tests(b))
-    assert "62% 守住了低点" in text and "38%" in text and "不等于假突破" in text and "疑似假筑底" not in text
-    assert "62% 守住了低点" in insight.base_first("AAA", b, "breakout", None)
+    assert "65% 守住了低点" in text and "35%" in text and "不等于假突破" in text and "疑似假筑底" not in text
+    assert "65% 守住了低点" in insight.base_first("AAA", b, "breakout", None)
 
 
 def _gap_bars(last_gap, n=400, seed=5):
@@ -308,3 +308,13 @@ def test_overnight_gap_is_ranked_against_the_stocks_own_gaps():
     assert gaps.state(calm).rank == 1.0 and not gaps.state(calm).notable
     assert gaps.state(bars.iloc[:50]).ok is False and insight.gap_lines(gaps.state(None)) == []
     assert gaps.state(bars.iloc[:-1]).gap != g.gap                 # causal: the last session only
+
+
+def test_downtrend_line_through_the_last_two_lower_swing_highs():
+    h = np.array([10, 11, 12, 11, 10, 9, 10, 11, 10, 9, 8, 9, 10, 9, 8, 7, 8, 9.0])
+    p1, p2, s = base.downtrend(h, len(h) - 1, k=2, window=40)
+    assert (p1, p2) == (7, 12) and s == -0.2
+    up = np.array([10, 9, 8, 9, 10, 9, 8, 9, 11, 10, 9, 10, 9.5, 9.0])
+    assert base.downtrend(up, len(up) - 1, k=2, window=40)[2] > 0
+    assert base.downtrend(h[:6], 5, k=2) is None
+    assert "tline" in base.AUX and "tline" not in base.CORE

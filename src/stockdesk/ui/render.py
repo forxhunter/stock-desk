@@ -176,7 +176,36 @@ def _chg(x: float | None, pal: T.Palette | None = None) -> str:
     return f'<span style="color:{col};">{"+" if pts >= 0 else "−"}{abs(pts):.1f}</span>'
 
 
-def research_html(news: list[NewsItem], odds: list[MarketOdds], compact: bool = False, status: dict | None = None) -> str:
+def pm_html(rep) -> str:
+    """Polymarket markets on the watched stocks: per stock the nearest daily up / down odds, then the large bets."""
+    from .. import pmstock
+    if not rep:
+        return ""
+    ms, bs = pmstock.from_dict(rep)
+    out = [_h(L("自选股的 Polymarket 盘口", "Polymarket markets on your stocks"), L("按股票代码 · 每天记录一次概率 · 只读", "by ticker · odds recorded daily · read-only"))]
+    summ = rep.get("summary") or {}
+    if summ:
+        rows = [L(f"<tr><th {_TH}>股票</th><th {_TH} align='right'>市场数</th><th {_TH} align='right'>24h 成交</th><th {_TH}>最近的当日涨跌盘</th><th {_TH} align='right'>押涨概率</th><th {_TH} align='right'>该盘成交</th></tr>",
+                  f"<tr><th {_TH}>Stock</th><th {_TH} align='right'>Markets</th><th {_TH} align='right'>24h volume</th><th {_TH}>Nearest daily up / down</th><th {_TH} align='right'>Up</th><th {_TH} align='right'>Its volume</th></tr>")]
+        for sym, s in sorted(summ.items(), key=lambda kv: -kv[1]["volume_24h"]):
+            u = s.get("updown") or {}
+            rows.append(f"<tr><td {_TD}><b>{esc(sym)}</b></td><td {_TD} align='right'>{s['n']}</td><td {_TD} align='right'>{T.compact(s['volume_24h'])}</td>"
+                        f"<td {_TD}>{esc(u.get('end', '—'))}</td><td {_TD} align='right'>{'—' if not u else f'{u[chr(117) + chr(112)] * 100:.0f}%'}</td>"
+                        f"<td {_TD} align='right'>{'—' if not u else T.compact(u.get('volume') or 0)}</td></tr>")
+        out.append(f'<table cellspacing="0" width="100%">{"".join(rows)}</table>')
+    if bs:
+        out.append(_note(L(f"24 小时内的大额下注（{len(bs)} 笔）：", f"Large bets in the last 24 hours ({len(bs)}):")))
+        for b in bs[:12]:
+            out.append(f'<p style="margin:2px 0 2px 10px;"><a href="https://polymarket.com/event/{esc(b.event)}" style="color:{T.TEXT}; text-decoration:none;">{esc(pmstock.bet_line(b))}</a></p>')
+    else:
+        out.append(_note(L("24 小时内没有达到门槛的大额下注。", "No bet above the threshold in the last 24 hours.")))
+    out.append(_note(L("个股预测市场很小（一天几十到几千美元），几千美元就能明显推动价格；概率是下注者的定价，不是预测，也不是买卖建议。门槛见 data/config.yaml 的 pmstock。",
+                       "Single-stock prediction markets are small (tens to a few thousand dollars a day) and a few thousand dollars moves them; the odds are what bettors pay, "
+                       "not a forecast and not a recommendation. Thresholds: pmstock in data/config.yaml.")))
+    return "".join(out)
+
+
+def research_html(news: list[NewsItem], odds: list[MarketOdds], compact: bool = False, status: dict | None = None, pm: dict | None = None) -> str:
     out = []
     if not compact:
         out.append(_note(L("这些是背景信息，和量化建议并列展示，供你自己判断；它们不会自动触发任何建议或提醒。"
@@ -206,6 +235,8 @@ def research_html(news: list[NewsItem], odds: list[MarketOdds], compact: bool = 
     else:
         out.append(_note(L("暂无数据（未启用、离线，或没有匹配的市场）。", "No data (disabled, offline, or no matching markets).")))
 
+    if pm and not compact:
+        out.append(pm_html(pm))
     out.append(_h("SemiAnalysis", L("semianalysis.com 公开 RSS · 仅标题与摘要", "semianalysis.com public RSS · titles and summaries only")))
     if news:
         for n in news[: 6 if compact else 40]:
@@ -229,7 +260,16 @@ def rates_html(rates) -> str:
     from .. import treasury
     if not rates:
         return ""
-    out = [_h(L("美债收益率与拍卖", "Treasury yields and auctions"), L("美国财政部公开数据 · 尾差为估算", "US Treasury public data · the tail is an estimate"))]
+    out = []
+    if rates.get("liquidity"):
+        from .. import liquidity
+        lq = rates["liquidity"]
+        out.append(_h(L("系统资金", "System liquidity"), L("纽约联储、美国财政部公开数据 · 晚一个工作日", "New York Fed and US Treasury public data · one business day old")))
+        out.append(f'<p style="margin:4px 0 6px 10px;">{esc(liquidity.line(lq))}</p>')
+        for key, _ in lq.get("warn") or []:
+            out.append(_note(esc(liquidity.MEANING[key]), T.AMBER))
+        out.append(_note(esc(liquidity.BASIS)))
+    out.append(_h(L("美债收益率与拍卖", "Treasury yields and auctions"), L("美国财政部公开数据 · 尾差为估算", "US Treasury public data · the tail is an estimate")))
     if rates.get("summary"):
         out.append(f'<p style="margin:4px 0 6px 10px;">{esc(treasury.curve_line(rates["summary"]))}</p>')
     head = "".join(f"<th {_TH} align='{'left' if n < 2 else 'right'}'>{x}</th>" for n, x in enumerate(
@@ -1217,7 +1257,7 @@ def overview_html(snap: Snapshot | None, pal: T.Palette, now: float | None = Non
     held = [v for v in snap.tickers if v.qty]
     waiting = [v for v in snap.tickers if not v.qty and v.symbol in plans]
     stage_col = {"falling": pal.down, "stopped": T.AMBER, "basing": T.AMBER, "right": pal.up, "none": T.SUB}
-    grade_col = {"solid": pal.up, "mixed": T.AMBER, "weak": T.SUB}
+    grade_col = {"solid": pal.up, "weak": T.SUB}
     out.append(_h(L("持仓与计划", "Holdings and plans"), L("点股票名看图表与依据；阶段的依据在“筑底跟踪”页", "click a symbol for its chart and rationale; the stage is explained on the base tracker page")))
     if not held and not waiting:
         out.append(_note(L("当前没有持仓，也没有写计划的股票。", "No positions and no stocks with a plan.")))
@@ -1318,7 +1358,7 @@ def bases_html(snap, pal: T.Palette, opened: set | None = None) -> str:
         return "".join(out) + _note(L("还没有可跟踪的股票（需要至少 130 个交易日的日线）。", "Nothing to track yet (at least 130 daily bars are needed)."))
     para = lambda t, c=T.TEXT, m=10: f'<p style="margin:2px 0 2px {m}px; color:{c};">{esc(t)}</p>'
     stage_col = {"falling": pal.down, "stopped": T.AMBER, "basing": T.AMBER, "right": pal.up, "none": T.SUB}
-    grade_col = {"solid": pal.up, "mixed": T.AMBER, "weak": T.SUB}
+    grade_col = {"solid": pal.up, "weak": T.SUB}
 
     rows = []
     waiting = {p.symbol for p in (getattr(snap, "plans", None) or []) if not p.held and p.building}
@@ -1399,10 +1439,11 @@ def bases_html(snap, pal: T.Palette, opened: set | None = None) -> str:
         L("作废：收盘跌破这一轮低点 = 筑底失败（假筑底），重新计数；突破后收盘跌破回踩低点 = 突破失效，要重新收盘站上颈线才算再次突破。",
           "Void: a close under the low = the base has failed (a false base) and the count restarts; after a breakout, a close under the retest low = the breakout is lost until a new close above the neckline."),
         L(f"真假检验的依据：对 104 只美股 2015–2026 年的 {n_a} 次筑底突破逐一统计，平均 {f_a * 100:.0f}% 在 42 个交易日内又跌破低点。计入评级的 4 项里成立 3 项以上（较可靠，{n_s} 次）失败 {f_s * 100:.0f}%，"
-          f"只成立 0–1 项（证据不足，{n_w} 次）失败 {f_w * 100:.0f}%、守住 {(1 - f_w) * 100:.0f}%，12 年里每一年都是前者更低。评级低不等于假突破：后来大涨（63 个交易日涨 20% 以上）的突破里有 {qb.WEAK_AMONG_WINNERS * 100:.0f}% 当时是“证据不足”。放量突破、缩量回踩、RSI 底背离、涨跌日量比在同一份统计里失败率几乎没有差别，所以只列出来供参考。",
+          f"只成立 0–2 项（证据不足，{n_w} 次）失败 {f_w * 100:.0f}%、守住 {(1 - f_w) * 100:.0f}%，12 年里每一年都是前者更低。评级低不等于假突破：后来大涨（63 个交易日涨 20% 以上）的突破里有 {qb.WEAK_AMONG_WINNERS * 100:.0f}% 当时是“证据不足”。放量突破、缩量回踩、RSI 底背离、涨跌日量比、站上下降趋势线（包括放量站上），在同一份统计里扣除离低点远近后失败率几乎没有差别，所以只列出来供参考。",
           f"Basis of the tests: every one of {n_a} breakouts from a base on 104 US stocks, 2015–2026, was counted; {f_a * 100:.0f}% fell under the low again within 42 sessions. With 3 or 4 of the four "
-          f"counting tests (solid, n = {n_s}) {f_s * 100:.0f}% failed; with 0 or 1 (weak, n = {n_w}) {f_w * 100:.0f}% failed and {(1 - f_w) * 100:.0f}% held, and solid was lower in each of the twelve years. A weak grade is not a false breakout: {qb.WEAK_AMONG_WINNERS * 100:.0f}% of the breakouts that later rose 20% or more in 63 sessions were graded weak. Breakout volume, a light-volume "
-          "retest, RSI divergence and the up / down volume ratio made almost no difference in the same count, so they are listed for reference only."),
+          f"counting tests (solid, n = {n_s}) {f_s * 100:.0f}% failed; with 0 to 2 (weak, n = {n_w}) {f_w * 100:.0f}% failed and {(1 - f_w) * 100:.0f}% held, and solid was lower in each of the twelve years. A weak grade is not a false breakout: {qb.WEAK_AMONG_WINNERS * 100:.0f}% of the breakouts that later rose 20% or more in 63 sessions were graded weak. Breakout volume, a light-volume "
+          "retest, RSI divergence, the up / down volume ratio and a close above the downtrend line (on volume or not) made almost no difference in the same count, "
+          "taken at the same distance from the low, so they are listed for reference only."),
         L("局限：样本是今天的大公司（已经退市的不在内），门槛也是在这份样本上定的；评级只说明“低点再被跌破”的比例，不预测能涨多少。较可靠的筑底仍有五分之一失败。",
           "Limits: the sample is today's large companies (delisted ones are missing) and the thresholds were set on it; the grade speaks only to how often the low was broken again, not to how far "
           "the price rises. One solid base in five still failed."),

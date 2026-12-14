@@ -118,6 +118,8 @@ class Worker(QObject):
                 self.snapshot.emit(self.engine.build_snapshot())
             if self.engine.rates_due():
                 self.engine.scan_rates()
+            if self.engine.pm_due():
+                self.engine.scan_pm()
             if self.engine.funds_due():
                 self.engine.scan_funds()
                 self.snapshot.emit(self.engine.build_snapshot())

@@ -3,7 +3,8 @@
 Uses only unauthenticated GET endpoints:
   * Gamma API   https://gamma-api.polymarket.com/public-search?q=...   (find events/markets)
   * Gamma API   https://gamma-api.polymarket.com/markets?slug=...      (pinned markets)
-  * CLOB API    https://clob.polymarket.com/prices-history?market=<tokenId>&interval=1m&fidelity=1440
+  * Data API v2 https://data-api.polymarket.com/v2/prices-history?tokenId=<tokenId>&interval=1m&bucketSeconds=86400
+                (the CLOB /prices-history it replaced was retired in 2026-11)
 No wallet, no account, no API key, and no trading / betting functionality of any kind.
 Probabilities are shown as context next to suggestions; they never trigger anything.
 """
@@ -18,7 +19,7 @@ from ..models import MarketOdds
 from .base import AdapterError, HttpGet, OddsAdapter, get_json, http_get
 
 GAMMA = "https://gamma-api.polymarket.com"
-CLOB = "https://clob.polymarket.com"
+DATA = "https://data-api.polymarket.com/v2"
 
 
 def _f(v, default=0.0) -> float:
@@ -202,8 +203,8 @@ class PolymarketAdapter(OddsAdapter):
                 if not token:
                     continue
                 try:
-                    h = get_json(self._get, f"{CLOB}/prices-history?market={token}&interval=1m&fidelity=1440")
-                    odds.history = [_f(p.get("p")) for p in (h or {}).get("history") or []][-40:]
+                    h = get_json(self._get, f"{DATA}/prices-history?tokenId={token}&interval=1m&bucketSeconds=86400")
+                    odds.history = [_f(p.get("price")) for p in (h or {}).get("data") or []][-40:]
                 except AdapterError:
                     pass                  # the sparkline is optional
         return [o for o, _ in out]

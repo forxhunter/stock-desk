@@ -40,13 +40,14 @@ year. These are the CORE tests and the only ones that count towards the grade:
   trend     C > SMA200, or SMA50 higher than 10 bars ago   24 % / 34 %   a base inside a rising long trend
 Grade (评级) of a base from the number of core tests that hold (figures: see ``STUDY``):
   solid  3 or 4        "较可靠"
-  mixed  2             "证据一半"
-  weak   0 or 1        "证据不足"
-The weak grade is not a verdict: 62 % of the weak breakouts held their low, and of the breakouts that held and
-were up 20 % or more 63 bars later, 40 % had been graded weak (47 % of all breakouts are). The grade shifts the
+  weak   0, 1 or 2     "证据不足"
+Bases with exactly 2 were a grade of their own ("证据一半") until 2026-12-11; they failed 27 % of the time (n = 312),
+between the two, and were folded into weak, which moved its failure rate from 38 % to 35 %.
+The weak grade is not a verdict: 65 % of the weak breakouts held their low, and of the breakouts that held and
+were up 20 % or more 63 bars later, 55 % had been graded weak (62 % of all breakouts are). The grade shifts the
 odds of the low being broken again; it must not be used to skip a breakout, and every breakout is alerted
 whatever its grade. Re-check of 2026-12 with the thresholds unchanged, on the 424 breakouts from 2024-12 on:
-solid failed 22 %, weak 39 % (before that: 20 % / 38 %); "time" and "retrace" kept a clear gap (15 and 20
+solid failed 22 %, weak 38 % (before that: 20 % / 35 %); "time" and "retrace" kept a clear gap (15 and 20
 points), "supply" and "trend" kept their 10 points but two years are too few to tell that from chance.
 "risk" in ``STUDY`` is C - L(t*) on the breakout bar. One solid base in five still failed, and the solid
 grade failed less often than the weak one in each of the twelve years. Two cautions: part of the gap is
@@ -65,6 +66,15 @@ never decide the grade:
   rs        C / benchmark higher than at t*                                                      30 % / 27 %
   market    benchmark C > its SMA50, or its 20-bar closing low at least 5 bars old               29 % / 38 % (n = 205;
             the difference disappears among bases equally far above their low)
+  tline     C above the short downtrend line: the line through the last two swing highs (a high that is the
+            highest of the 3 bars on each side, confirmed before the bar judged) when the later one is lower;
+            "true" as well when the last two swing highs are rising (no downtrend line left). Added 2026-12 and
+            counted on its own (scripts/study_base.py sample, 2,993 first closes above such a line while a base was
+            tracked): low broken again within 42 bars 26 % when that close came on >= 1.3 x the 50-bar volume,
+            33 % otherwise, but the gap disappears among breaks equally far above the low (in ATR: under 2,
+            57 % / 57 %; 2 to 3.5, 41 % / 38 %; 3.5 to 5, 22 % / 26 %; over 5, 9 % / 10 %), and among bases
+            with 0 or 1 core tests it was lower in 5 of 12 years only. A break on volume travels further from
+            the low, which is why it looks better; it does not tell a real base from a false one.
 """
 from __future__ import annotations
 
@@ -79,20 +89,22 @@ from . import indicators as ind
 
 DEFAULTS: dict = {"lookback": 60, "leg": 120, "min_drop_pct": 15.0, "min_drop_atr": 4.0, "hold": 5,
                   "rally_atr": 1.5, "pull_atr": 1.0, "min_base": 10, "retest_vol": 0.9, "retrace": 0.382,
-                  "breakout_vol": 1.3, "accum": 1.2, "supply_window": 120, "supply_max": 0.5, "trend_slope": 10}
+                  "breakout_vol": 1.3, "accum": 1.2, "supply_window": 120, "supply_max": 0.5, "trend_slope": 10,
+                  "pivot": 3, "pivot_window": 80}
 
 CORE = ("time", "retrace", "supply", "trend")
-AUX = ("retest", "volume", "accum", "diverge", "rs", "market")
+AUX = ("retest", "volume", "accum", "diverge", "rs", "market", "tline")
 TESTS = CORE + AUX
 # what followed the breakouts in the study, by grade: (share that failed within 42 bars, share that reached +1.5 x risk first, n)
-STUDY = {"all": (0.30, 0.51, 2114), "solid": (0.20, 0.56, 799), "mixed": (0.27, 0.54, 312), "weak": (0.38, 0.47, 1003)}
-GRADES = {"solid": L("较可靠", "solid"), "mixed": L("证据一半", "mixed"), "weak": L("证据不足", "weak: little evidence")}
-WEAK_AMONG_WINNERS = 0.40      # share graded weak among the breakouts that held and were up 20 % or more 63 bars later
+STUDY = {"all": (0.30, 0.51, 2114), "solid": (0.20, 0.56, 799), "weak": (0.35, 0.49, 1315)}
+GRADES = {"solid": L("较可靠", "solid"), "weak": L("证据不足", "weak: little evidence")}
+WEAK_AMONG_WINNERS = 0.55      # share graded weak among the breakouts that held and were up 20 % or more 63 bars later
 LABELS = {"time": L("时间够长", "Enough time"), "retest": L("缩量回踩不破", "Light-volume retest holds"),
           "retrace": L("反弹幅度够", "Rebound large enough"), "trend": L("长期趋势向上", "Long trend up"),
           "volume": L("放量突破", "Breakout on volume"), "accum": L("涨时量大于跌时量", "More volume on up days"),
           "diverge": L("RSI 底背离", "RSI higher low"), "market": L("大盘没有破位", "Market not breaking down"),
-          "rs": L("强于大盘", "Stronger than the market"), "supply": L("上方套牢盘不重", "Light overhead supply")}
+          "rs": L("强于大盘", "Stronger than the market"), "supply": L("上方套牢盘不重", "Light overhead supply"),
+          "tline": L("站上下降趋势线", "Above the downtrend line")}
 STAGES = {"none": L("不在筑底观察", "Not in a base"), "falling": L("左侧·仍在下跌", "Left side: still falling"),
           "stopped": L("止跌观察", "Stopped, no structure yet"), "basing": L("筑底中", "Basing"),
           "right": L("右侧·已突破颈线", "Right side: neckline broken")}
@@ -127,7 +139,7 @@ class Base:
     breakout_today: bool = False
     tests: list[tuple[str, bool | None, str]] = field(default_factory=list)   # (key, passed / None = cannot judge, detail)
     core: int = 0                        # core tests that hold (of 4)
-    grade: str = "weak"                  # solid | mixed | weak
+    grade: str = "weak"                  # solid | weak
     overhead: float = float("nan")       # share of recent volume traded above the close
 
     @property
@@ -259,6 +271,7 @@ def evaluate(a: dict, t: int, p: dict) -> dict | None:
         T["rs"] = (rs > 0, rs)
     else:
         T["market"], T["rs"] = (None, (None, 0)), (None, math.nan)
+    T["tline"] = _tline(a, t, p)
     k0 = max(0, t - int(p["supply_window"]) + 1)
     vw = v[k0:t + 1]
     tot = float(vw.sum())
@@ -268,8 +281,35 @@ def evaluate(a: dict, t: int, p: dict) -> dict | None:
     out["tests"] = T
     out["overhead"] = over
     out["core"] = sum(1 for k in CORE if T[k][0] is True)
-    out["grade"] = "solid" if out["core"] >= 3 else "mixed" if out["core"] == 2 else "weak"
+    out["grade"] = "solid" if out["core"] >= 3 else "weak"
     return out
+
+
+def downtrend(h: np.ndarray, t: int, k: int = 3, window: int = 80) -> tuple | None:
+    """The last two swing highs confirmed before bar ``t`` (each the highest of ``k`` bars on either side):
+    (first index, second index, slope per bar), or ``None`` when there are fewer than two in ``window`` bars."""
+    lo = max(k, t - window)
+    piv = [i for i in range(lo, t - k) if h[i] == h[i - k:i + k + 1].max()]
+    if len(piv) < 2:
+        return None
+    p1, p2 = piv[-2], piv[-1]
+    return p1, p2, (h[p2] - h[p1]) / (p2 - p1)
+
+
+def _tline(a: dict, t: int, p: dict) -> tuple:
+    """(close above the short downtrend line, (line now or nan, first index, second index, first close above or -1, its volume ratio))."""
+    h, c, v, v50 = a["high"], a["close"], a["v"], a["v50"]
+    d = downtrend(h, t, int(p["pivot"]), int(p["pivot_window"]))
+    if d is None:
+        return None, (math.nan, -1, -1, -1, math.nan)
+    p1, p2, s = d
+    if s >= 0:
+        return True, (math.nan, p1, p2, -1, math.nan)
+    line = lambda x: h[p2] + s * (x - p2)
+    above = bool(c[t] > line(t))         # the bar that began the current run of closes above the line
+    first = next((x for x in range(t, p2, -1) if c[x - 1] <= line(x - 1)), p2 + 1) if above else -1
+    vr = v[first] / v50[first] if first >= 0 and v50[first] == v50[first] and v50[first] > 0 else math.nan
+    return above, (float(line(t)), p1, p2, first, vr)
 
 
 def _texts(e: dict, a: dict, t: int, p: dict, idx) -> list[tuple[str, bool | None, str]]:
@@ -325,6 +365,21 @@ def _texts(e: dict, a: dict, t: int, p: dict, idx) -> list[tuple[str, bool | Non
         f"近 {int(p['supply_window'])} 个交易日的成交量里有 {ov * 100:.0f}% 成交在现价之上（门槛 ≤{p['supply_max'] * 100:.0f}%；这部分是被套的筹码，反弹时容易卖出）",
         f"{ov * 100:.0f}% of the last {int(p['supply_window'])} sessions' volume traded above the price (threshold ≤{p['supply_max'] * 100:.0f}%; "
         "those holders are under water and tend to sell into a rally)") if ov == ov else L("没有可用的成交量数据", "No usable volume data")))
+    lv, p1, p2, first, vr = T["tline"][1]
+    if T["tline"][0] is None:
+        rows.append(("tline", None, L("最近 80 个交易日里不到两个波段高点，画不出趋势线", "Fewer than two swing highs in the last 80 sessions; no trend line to draw")))
+    elif lv != lv:
+        rows.append(("tline", True, L(f"最近两个波段高点在抬高（{d(p1)} {a['high'][p1]:,.2f} → {d(p2)} {a['high'][p2]:,.2f}），已经没有下降趋势线",
+                                      f"The last two swing highs are rising ({d(p1)} {a['high'][p1]:,.2f} → {d(p2)} {a['high'][p2]:,.2f}); there is no downtrend line left")))
+    else:
+        how = (L(f"，{d(first)} 首次收盘站上，当天成交量是 50 日均量的 {vr:.1f} 倍", f"; first close above on {d(first)}, on {vr:.1f}x the 50-day volume")
+               if first >= 0 and vr == vr else "")
+        rows.append(("tline", T["tline"][0], L(
+            f"下降趋势线连接 {d(p1)} 高点 {a['high'][p1]:,.2f} 和 {d(p2)} 高点 {a['high'][p2]:,.2f}，今天在 {lv:,.2f}，收盘 {c:,.2f} {'在线上' if c > lv else '仍在线下'}{how}。"
+            "历史上放量站上趋势线的，扣除离低点远近后，低点再破的比例和不放量的一样，所以只作参考",
+            f"Downtrend line through the {d(p1)} high {a['high'][p1]:,.2f} and the {d(p2)} high {a['high'][p2]:,.2f}, at {lv:,.2f} today; close {c:,.2f} "
+            f"{'above' if c > lv else 'still below'}{how}. In the past a break on volume, taken at the same distance from the low, saw the low broken again as often "
+            "as one without, so it is for reference only")))
     order = {k: n for n, k in enumerate(TESTS)}
     return sorted(rows, key=lambda r: order[r[0]])
 
