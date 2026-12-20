@@ -313,23 +313,36 @@ def funds_html(rep, pal: T.Palette, watch: set[str] | None = None) -> str:
     for n, p in enumerate(cftc):
         col = T.AMBER if p["rank"] <= 5 or p["rank"] >= 95 else T.TEXT
         out.append(para(funds.cftc_line(p), col))
+        small = lambda t: f'<p style="margin:0 0 6px 22px; color:{T.DIM}; font-size:9pt;">{esc(t)}</p>'
+        if funds.cftc_change_reading(p):
+            out.append(small(funds.cftc_change_reading(p)))
         reading = funds.cftc_reading(p)
         if n + 1 == len(cftc) or funds.cftc_reading(cftc[n + 1]) != reading:
-            out.append(f'<p style="margin:0 0 6px 22px; color:{T.DIM}; font-size:9pt;">{esc(reading)}</p>')
+            out.append(small(reading))
     if not rep.get("cftc"):
         out.append(_note(L("没有取到 CFTC 数据。", "No CFTC data.")))
 
+    if rep.get("crowd"):
+        out.append(_h(L("对冲基金重仓股对比大盘（GVIP − SPY）", "Hedge funds' favourite longs against the market (GVIP − SPY)"), L("每天收盘后", "daily, after the close")))
+        c = rep["crowd"]
+        out.append(para(funds.crowd_line(c), T.AMBER if c["rel"] < funds.CROWD_REL[0] else T.TEXT))
+        out.append(f'<p style="margin:0 0 6px 22px; color:{T.DIM}; font-size:9pt;">{esc(funds.crowd_reading(c))}</p>')
+
     out.append(_h(L("空头（FINRA）", "Shorts (FINRA)"), L("空头仓位每月两次 · 每日卖空成交当晚公布", "short interest twice a month · daily short volume same evening")))
-    syms = [s for s in sorted(set((rep.get("si") or {})) | set((rep.get("shvol") or {}))) if s in watch or s in ("SPY", "QQQ")]
-    for s in syms:
+    for s in funds.shown(rep, watch):
+        name = funds.label(rep, s)
         if s in (rep.get("si") or {}):
-            out.append(para(funds.si_line(s, rep["si"][s])))
+            out.append(para(funds.si_line(name, rep["si"][s])))
         if s in (rep.get("shvol") or {}):
             st = rep["shvol"][s]
-            out.append(para(funds.shvol_line(s, st), T.AMBER if st["z"] >= 2 else T.SUB))
-    out.append(_note(L("每日卖空成交只含场外成交，包括做市商为接单做的卖空，40–55% 很常见；只看和它自己平时的偏离。非美股（如海力士）没有这些数据。",
+            out.append(para(funds.shvol_line(name, st), T.AMBER if st["z"] >= 2 else T.SUB))
+            if funds.shvol_reading(st):
+                out.append(f'<p style="margin:0 0 6px 22px; color:{T.DIM}; font-size:9pt;">{esc(funds.shvol_reading(st))}</p>')
+    out.append(_note(L("每日卖空成交只含场外成交，包括做市商为接单做的卖空，40–55% 很常见；只看和它自己平时的偏离。非美股没有这些数据：在 data/config.yaml 的 "
+                       "funds.proxies 里写上它的美股代码（ADR），就用美股那只的数据代替；场外交易的 ADR 成交很少，占比跳动大。",
                        "Daily short volume is off-exchange only and includes market makers' short sales made to fill orders; 40-55 % is common, so only the "
-                       "departure from the stock's own average matters. Non-US listings (such as SK Hynix) have no such data.")))
+                       "departure from the stock's own average matters. A non-US listing has no such data: name its US-listed share (ADR) under funds.proxies "
+                       "in data/config.yaml and that share is read in its place; an OTC-traded ADR trades little, so its share jumps around.")))
 
     out.append(_h(L("内部人交易与 5% 举牌（SEC Form 4 / 13D / 13G）", "Insider trades and 5 % holders (SEC Form 4 / 13D / 13G)"),
                   L("Form 4 交易后 2 个工作日内报送 · 13D 5 个工作日内", "Form 4 within 2 business days · 13D within 5")))

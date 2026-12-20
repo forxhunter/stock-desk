@@ -164,11 +164,15 @@ def funds_lines(rep: dict | None, watch: set[str], now: float | None = None) -> 
     if not rep:
         return []
     out = [f"  · {funds.cftc_line(p)}" for p in rep.get("cftc") or [] if p["kind"] == "equity"]
-    for s in sorted(watch):
+    if rep.get("crowd"):
+        out.append(f"  · {funds.crowd_line(rep['crowd'])}")
+    for s in funds.shown(rep, watch):
+        if s in ("SPY", "QQQ") and s not in watch:
+            continue
         if s in (rep.get("si") or {}):
-            out.append(f"  · {funds.si_line(s, rep['si'][s])}")
+            out.append(f"  · {funds.si_line(funds.label(rep, s), rep['si'][s])}")
         if s in (rep.get("shvol") or {}):
-            out.append(f"  · {funds.shvol_line(s, rep['shvol'][s])}")
+            out.append(f"  · {funds.shvol_line(funds.label(rep, s), rep['shvol'][s])}")
     cut = ((_date.fromtimestamp(now) if now else _date.today()) - timedelta(days=7)).isoformat()
     for f in rep.get("insiders") or []:
         if f["filed"] >= cut and (line := funds.insider_line(f["symbol"], f)):

@@ -793,7 +793,9 @@ class Engine:
         today = today or datetime.now().date()
         rep = dict(self._funds or {})
         errors: dict = dict(rep.get("errors") or {})
-        syms = funds.us_symbols(self.watchlist.symbols())
+        held = [p.symbol for p in self._broker_positions() if p.qty]
+        syms, back = funds.with_proxies(held + list(self.watchlist.symbols()), self.cfg.get("funds.proxies", {}) or {})
+        rep["proxies"], rep["held"] = back, funds.us_symbols(held)      # held stocks need not be on the watchlist
         tracked = list(dict.fromkeys(syms + ["SPY", "QQQ"]))
 
         def run(key, hours, fn):
@@ -818,7 +820,7 @@ class Engine:
                 cache = {"_syms": tracked, "_none": []}
             days, none = {k: v for k, v in cache.items() if not k.startswith("_")}, set(cache.get("_none", []))
             d, have = today, 0
-            for _ in range(45):                   # newest first, until 22 trading days are in hand
+            for _ in range(110):                  # newest first, until 66 trading days are in hand (60 for the base + 5)
                 k = d.isoformat()
                 if k in days:
                     have += 1
@@ -829,11 +831,11 @@ class Engine:
                         have += 1
                     elif (today - d).days >= 2:
                         none.add(k)               # a holiday: do not ask again
-                if have >= 22:
+                if have >= 66:
                     break
                 d -= timedelta(days=1)
-            keep = sorted(days)[-30:]
-            self.store.set_meta("funds:shvol", {"_syms": tracked, "_none": sorted(none)[-40:], **{k: days[k] for k in keep}})
+            keep = sorted(days)[-70:]
+            self.store.set_meta("funds:shvol", {"_syms": tracked, "_none": sorted(none)[-60:], **{k: days[k] for k in keep}})
             days = {k: days[k] for k in keep}
             rep["shvol"] = {s: st for s in tracked if (st := funds.shvol_stats(days, s))}
 
@@ -852,6 +854,13 @@ class Engine:
             rep["si"] = out
             if failed and len(failed) == len(tracked):
                 raise AdapterError(L("FINRA 空头仓位读取失败", "FINRA short interest could not be read"))
+
+        def crowd():
+            bars = self.market.history(["GVIP", "SPY"], "6mo")
+            g, s = bars.get("GVIP"), bars.get("SPY")
+            if g is None or s is None or g.empty or s.empty:
+                raise AdapterError(L("没有取到 GVIP / SPY 行情", "No GVIP / SPY quotes"))
+            rep["crowd"] = funds.crowd(g["close"], s["close"])
 
         contact = str(self.cfg.get("funds.sec_contact", "") or "").strip()
         sec = funds.Sec(contact, **kw)
@@ -926,6 +935,8 @@ class Engine:
 
         run("cftc", 6, cftc)
         run("shvol", 3, shvol)
+        if self.cfg.get("funds.crowd", True) and hasattr(self.market, "history"):
+            run("crowd", 6, crowd)
         run("si", 12, short_int)
         run("issuers", float(self.cfg.get("funds.issuers_minutes", 30)) / 60, issuers)
         if contact:

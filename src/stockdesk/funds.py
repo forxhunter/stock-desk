@@ -13,7 +13,29 @@ how many days old it is.
   shortvol  FINRA daily short sale volume (cdn.finra.org, Reg SHO files): shares sold short that day
             through FINRA's off-exchange facilities, published the same evening. Includes market makers'
             short sales made to fill buy orders, so 40-55 % is ordinary; only a change against the
-            stock's own recent average says anything. It is not short interest.
+            stock's own recent average says anything. It is not short interest. OTC-traded ADRs are in
+            a second file (FORFshvol). A foreign listing has no such data; ``funds.proxies`` names its
+            US-listed share (an ADR), which is read in its place.
+  crowd     GVIP (an ETF of the stocks hedge funds hold most, from 13F) against SPY over 20 trading
+            days: whether the funds' favourite longs are being sold harder than the market.
+
+What history says about these as signals for a base (the 104 stocks and 2,114 bases of
+scripts/study_base.py; "failed" = the low broke within 42 trading days). Top third against bottom third:
+
+  short share, 5-day mean against its 60-day mean (2018-08 on, 1,679 bases)
+            above +0.46 sd: 27 % failed; below -0.19 sd: 35 %. Same order in 7 of 9 years, and with a 3-,
+            10-day mean or a 120-day base (6-8 of 9). Inside one count of core tests the gap is small
+            except at 2 of 4 (19 % against 49 %).
+  GVIP - SPY over 20 days (2017 on, 1,885 bases)
+            above +0.9 %: 24 % failed; below -1.1 %: 35 %. Same order in 7 of 10 years.
+  Nasdaq-100 futures, 4-week change of the leveraged-fund net position in % of open interest (2,114 bases)
+            up more than 3.3 points: 34 % failed; down more than 3.3: 24 %. Same order in 9 of 12 years
+            and at every count of core tests.
+  not separating: the level of the short share, its 20-day mean against a year (4 of 8 years), GVIP over 5 days,
+            the S&P and VIX futures positions (6-7 of 12), any of them against the S&P's next month.
+
+Fourteen readings were tried, so two or three near 7-of-10 are expected by chance alone. They are shown with
+these numbers as background and do not change the base grade.
   shortint  FINRA short interest (api.finra.org): open short positions on the settlement date, twice
             a month, published about seven trading days later.
   13f       SEC Form 13F: long US holdings of large managers at each quarter end, filed up to 45 days
@@ -45,6 +67,11 @@ from .i18n import L
 
 CFTC = "https://publicreporting.cftc.gov/resource/gpe5-46if.json"
 SHVOL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{d}.txt"
+SHVOL_OTC = "https://cdn.finra.org/equity/regsho/daily/FORFshvol{d}.txt"     # OTC equities (unlisted ADRs)
+SHVOL_Z5 = (-0.19, 0.46)                       # thirds of the 5-day short share against 60 days, at 1,679 bases
+CROWD_REL = (-0.011, 0.009)                    # thirds of GVIP - SPY over 20 days, at 1,885 bases
+NQ_CHANGE4 = 3.3                               # thirds of the 4-week change in % of open interest, at 2,114 bases
+NQ = "209742"
 FINRA_SI = "https://api.finra.org/data/group/otcMarket/name/consolidatedShortInterest"
 SEC_SUB = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 SEC_ARCH = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/"
@@ -86,6 +113,31 @@ CODES = {"P": L("公开市场买入", "open-market buy"), "S": L("公开市场�
 def us_symbols(symbols) -> list[str]:
     """Symbols listed in the US (no exchange suffix, not an index or future)."""
     return [s for s in dict.fromkeys(symbols) if s and "." not in s and not s.startswith("^") and "=" not in s]
+
+
+def is_otc(sym: str) -> bool:
+    """Five letters ending in Y or F: an ADR or foreign ordinary share traded over the counter."""
+    return len(sym) == 5 and sym.isalpha() and sym[-1] in "YF"
+
+
+def with_proxies(symbols, proxies: dict | None) -> tuple[list[str], dict[str, str]]:
+    """US symbols of ``symbols`` plus the US-listed share of each foreign one -> (symbols, {proxy: foreign symbol})."""
+    px = {str(k).upper(): str(v).upper() for k, v in (proxies or {}).items() if k and v}
+    back = {px[s]: s for s in dict.fromkeys(symbols) if s in px}
+    return list(dict.fromkeys(us_symbols(symbols) + list(back))), back
+
+
+def shown(rep: dict | None, watch) -> list[str]:
+    """Symbols whose lines are shown: the watched and held ones, the proxies of foreign ones, and the two index funds."""
+    rep = rep or {}
+    have = set(rep.get("si") or {}) | set(rep.get("shvol") or {})
+    ok = set(watch or ()) | set(rep.get("held") or ()) | set(rep.get("proxies") or {}) | {"SPY", "QQQ"}
+    return sorted(s for s in have if s in ok)
+
+
+def label(rep: dict | None, sym: str) -> str:
+    home = ((rep or {}).get("proxies") or {}).get(sym)
+    return L(f"{sym}（{home} 的美股）", f"{sym} (US share of {home})") if home else sym
 
 
 def _d(x) -> date | None:
@@ -162,9 +214,10 @@ def cftc_positions(rows: list[dict], today: date | None = None, years: int = 3) 
         rank = sum(1 for x in pcts if x < pct) / max(1, len(pcts) - 1) * 100 if len(pcts) > 1 else 50.0
         chg = [hist[i][1] - hist[i - 1][1] for i in range(1, len(hist))]
         sd = (sum(x * x for x in chg) / len(chg) - (sum(chg) / len(chg)) ** 2) ** 0.5 if len(chg) > 4 else 0.0
+        change4 = pct - hist[-5][2] if len(hist) > 4 else None           # four reports back, in points of open interest
         out.append({"code": code, "name": name, "kind": kind, "date": d, "published": (last + timedelta(days=3)).isoformat(),
                     "net": net, "pct_oi": pct, "rank": rank, "weeks": len(hist),
-                    "change": net - prev[1] if prev else None, "change_sd": sd, "low": min(pcts), "high": max(pcts),
+                    "change": net - prev[1] if prev else None, "change_sd": sd, "change4": change4, "low": min(pcts), "high": max(pcts),
                     "asset_mgr": am, "trend": [round(h[2], 2) for h in hist[-26:]]})
     return out
 
@@ -177,6 +230,21 @@ def cftc_line(p: dict, today: date | None = None) -> str:
     return L(f"{p['name']}：杠杆基金{side} {abs(p['net']):,.0f} 张（占持仓 {p['pct_oi']:+.1f}%），在近 3 年里处于 {p['rank']:.0f}% 分位（0% = 最偏空，100% = 最偏多）{chg}（{lag(p['date'], p['published'], today, True)}）",
              f"{p['name']}: leveraged funds {side} {abs(p['net']):,.0f} contracts ({p['pct_oi']:+.1f}% of open interest), "
              f"{p['rank']:.0f}th percentile of 3 years (0 = most short, 100 = most long){chg} ({lag(p['date'], p['published'], today, True)})")
+
+
+def cftc_change_reading(p: dict) -> str:
+    """The one positioning figure that separated bases in the study: the 4-week change in Nasdaq-100 futures."""
+    c = p.get("change4")
+    if p.get("code") != NQ or c is None:
+        return ""
+    head = L(f"4 周里净仓位变化 {c:+.1f} 个百分点（占持仓）。", f"The net position moved {c:+.1f} points of open interest in 4 weeks. ")
+    if c > NQ_CHANGE4:
+        return head + L(f"历史上（2,114 次筑底）加多超过 {NQ_CHANGE4} 个点时，之后 42 天低点再破的占 34%，减超过 {NQ_CHANGE4} 个点时是 24%；12 年里 9 年是这个方向。只作背景。",
+                        f"In 2,114 bases, after a rise of more than {NQ_CHANGE4} points 34% broke their low within 42 days, against 24% after a fall that large; same order in 9 of 12 years. Background only.")
+    if c < -NQ_CHANGE4:
+        return head + L(f"历史上（2,114 次筑底）减仓超过 {NQ_CHANGE4} 个点时，之后 42 天低点再破的占 24%，加超过 {NQ_CHANGE4} 个点时是 34%；12 年里 9 年是这个方向。只作背景。",
+                        f"In 2,114 bases, after a fall of more than {NQ_CHANGE4} points 24% broke their low within 42 days, against 34% after a rise that large; same order in 9 of 12 years. Background only.")
+    return head + L(f"在中间区域（±{NQ_CHANGE4} 个点以内），历史上没有区别。", f"Inside the middle band (within {NQ_CHANGE4} points), where history shows no difference.")
 
 
 def cftc_reading(p: dict) -> str:
@@ -209,14 +277,24 @@ def parse_shvol(text: str, symbols) -> dict:
 
 
 def fetch_shvol(day: date, symbols, getter: HttpGet = http_get) -> dict | None:
-    """{symbol: [short volume, total volume]} for ``day``; None when FINRA has no file (holiday, not out yet)."""
+    """{symbol: [short volume, total volume]} for ``day``; None when FINRA has no file (holiday, not out yet).
+    OTC symbols come from the OTC file of the same day, read only when one is asked for."""
     try:
         status, _, body = getter(SHVOL.format(d=f"{day:%Y%m%d}"), timeout=40)
     except AdapterError:
         return None
     if status != 200:
         return None
-    return parse_shvol(body.decode("utf-8", "replace"), symbols)
+    out = parse_shvol(body.decode("utf-8", "replace"), symbols)
+    otc = [s for s in symbols if is_otc(s) and s not in out]
+    if otc:
+        try:
+            status, _, body = getter(SHVOL_OTC.format(d=f"{day:%Y%m%d}"), timeout=40)
+            if status == 200:
+                out.update(parse_shvol(body.decode("utf-8", "replace"), otc))
+        except AdapterError:
+            pass
+    return out
 
 
 def shvol_stats(days: dict[str, dict], symbol: str, window: int = 20) -> dict | None:
@@ -229,8 +307,60 @@ def shvol_stats(days: dict[str, dict], symbol: str, window: int = 20) -> dict | 
     mean = sum(base) / len(base)
     sd = (sum((x - mean) ** 2 for x in base) / len(base)) ** 0.5
     ratio = s / t
-    return {"date": d, "ratio": ratio, "mean": mean, "z": (ratio - mean) / sd if sd > 0 else 0.0, "short": s, "total": t,
-            "days": len(base)}
+    out = {"date": d, "ratio": ratio, "mean": mean, "z": (ratio - mean) / sd if sd > 0 else 0.0, "short": s, "total": t,
+           "days": len(base)}
+    long = [x[0] / x[1] for _, x in seq[-60:]]          # the studied reading: 5-day mean against the 60 days ending today
+    if len(long) >= 30:
+        m60 = sum(long) / len(long)
+        s60 = (sum((x - m60) ** 2 for x in long) / (len(long) - 1)) ** 0.5
+        r5 = sum(long[-5:]) / 5
+        out.update({"r5": r5, "m60": m60, "z5": (r5 - m60) / s60 if s60 > 0 else 0.0, "days60": len(long)})
+    return out
+
+
+def shvol_reading(st: dict) -> str:
+    z = st.get("z5")
+    if z is None:
+        return ""
+    head = L(f"近 5 天平均 {st['r5'] * 100:.0f}%，比近 {st['days60']} 天平均（{st['m60'] * 100:.0f}%）偏离 {z:+.2f} 个标准差。",
+             f"5-day mean {st['r5'] * 100:.0f}%, {z:+.2f} standard deviations from the {st['days60']}-day mean ({st['m60'] * 100:.0f}%). ")
+    lo, hi = SHVOL_Z5
+    if z > hi:
+        return head + L(f"历史上（1,679 次筑底）偏离高于 {hi:+.2f} 时，之后 42 天低点再破的占 27%，低于 {lo:+.2f} 时是 35%；9 年里 7 年是这个方向。卖空占比升高多半是做市商在接买单，只作背景。",
+                        f"In 1,679 bases, above {hi:+.2f} the low broke within 42 days 27% of the time, against 35% below {lo:+.2f}; same order in 7 of 9 years. A higher short share is mostly market makers filling buy orders. Background only.")
+    if z < lo:
+        return head + L(f"历史上（1,679 次筑底）偏离低于 {lo:+.2f} 时，之后 42 天低点再破的占 35%，高于 {hi:+.2f} 时是 27%；9 年里 7 年是这个方向。只作背景。",
+                        f"In 1,679 bases, below {lo:+.2f} the low broke within 42 days 35% of the time, against 27% above {hi:+.2f}; same order in 7 of 9 years. Background only.")
+    return head + L("在中间区域，历史上没有区别。", "In the middle band, where history shows no difference.")
+
+
+def crowd(gvip, spy, days: int = 20) -> dict | None:
+    """GVIP against SPY over ``days`` trading days, from two close series on the same dates."""
+    try:
+        both = [(d, float(a), float(b)) for d, a, b in zip(gvip.index, gvip.to_numpy(), spy.reindex(gvip.index).to_numpy()) if a == a and b == b]
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if len(both) <= days:
+        return None
+    (d, a, b), (_, a0, b0) = both[-1], both[-1 - days]
+    g, s = a / a0 - 1, b / b0 - 1
+    return {"date": f"{d:%Y-%m-%d}", "days": days, "gvip": g, "spy": s, "rel": g - s}
+
+
+def crowd_line(c: dict) -> str:
+    return L(f"对冲基金重仓股（GVIP）近 {c['days']} 个交易日 {c['gvip'] * 100:+.1f}%，标普（SPY）{c['spy'] * 100:+.1f}%，相差 {c['rel'] * 100:+.1f} 个百分点（截至 {c['date']} 收盘）",
+             f"Hedge funds' most-held stocks (GVIP) {c['gvip'] * 100:+.1f}% over {c['days']} trading days, the S&P (SPY) {c['spy'] * 100:+.1f}%: {c['rel'] * 100:+.1f} points apart (close of {c['date']})")
+
+
+def crowd_reading(c: dict) -> str:
+    lo, hi = CROWD_REL
+    if c["rel"] < lo:
+        return L(f"重仓股明显跑输大盘，常见于对冲基金整体减仓。历史上（1,885 次筑底）落后超过 {abs(lo) * 100:.1f} 个点时，之后 42 天低点再破的占 35%，领先超过 {hi * 100:.1f} 个点时是 24%；10 年里 7 年是这个方向。只作背景。",
+                 f"The favourite longs lag the market clearly, as when funds cut positions across the board. In 1,885 bases, more than {abs(lo) * 100:.1f} points behind, 35% broke their low within 42 days, against 24% when more than {hi * 100:.1f} points ahead; same order in 7 of 10 years. Background only.")
+    if c["rel"] > hi:
+        return L(f"重仓股跑赢大盘。历史上（1,885 次筑底）领先超过 {hi * 100:.1f} 个点时，之后 42 天低点再破的占 24%，落后超过 {abs(lo) * 100:.1f} 个点时是 35%；10 年里 7 年是这个方向。只作背景。",
+                 f"The favourite longs lead the market. In 1,885 bases, more than {hi * 100:.1f} points ahead, 24% broke their low within 42 days, against 35% when more than {abs(lo) * 100:.1f} points behind; same order in 7 of 10 years. Background only.")
+    return L("和大盘差不多，历史上这个区域没有区别。", "About in line with the market, where history shows no difference.")
 
 
 def shvol_line(sym: str, st: dict, today: date | None = None) -> str:

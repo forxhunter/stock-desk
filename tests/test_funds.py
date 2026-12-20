@@ -122,8 +122,10 @@ def test_engine_reads_everything_and_raises_alerts(env, monkeypatch):
     eng.cfg.set("funds.cusips", {"AAA": "000000AA1"})
     eng.cfg.set("funds.sec_contact", "me@example.com")
     monkeypatch.setattr("stockdesk.engine.datetime", type("D", (), {"now": staticmethod(lambda: __import__("datetime").datetime(2026, 11, 27, 9))}))
+    market.daily["GVIP"] = market.daily["BBB"]
     rep = eng.scan_funds(getter=getter, post=post, today=TODAY)
     assert not rep["errors"], rep["errors"]
+    assert rep["crowd"]["days"] == 20 and "GVIP" in render.funds_html(rep, T.Palette(), {"AAA"})
     assert rep["shvol"]["AAA"]["z"] > 10 and rep["si"]["AAA"]["change_pct"] == 30.0
     f = rep["insiders"][0]
     assert f["owner"] == "Doe Jane" and f["role"] == "CEO" and f["tx"][0]["code"] == "P" and f["tx"][0]["shares"] == 20000
@@ -163,3 +165,46 @@ def test_without_sec_contact_the_sec_parts_stay_off(env, monkeypatch):
     assert not rep["sec_ready"] and "f13" not in rep and not any("sec.gov" in u for u in seen)
     assert "funds.sec_contact" in eng._status["funds"][1]
     assert "sec_contact" in render.funds_html(rep, T.Palette(), set())
+
+
+def test_foreign_listing_is_read_through_its_us_share():
+    syms, back = funds.with_proxies(["AAA", "1234.T", "5678.KS", "^GSPC"], {"1234.T": "aaaay", "9999.T": "ZZZZY"})
+    assert syms == ["AAA", "AAAAY"] and back == {"AAAAY": "1234.T"}
+    assert funds.is_otc("AAAAY") and funds.is_otc("AAAAF") and not funds.is_otc("AAAA") and not funds.is_otc("GOOGL")
+    rep = {"shvol": {"AAAAY": {}, "AAA": {}, "BBB": {}, "CCC": {}, "SPY": {}}, "proxies": back, "held": ["BBB"]}
+    assert funds.shown(rep, {"AAA"}) == ["AAA", "AAAAY", "BBB", "SPY"]          # CCC is neither watched nor held
+    assert "1234.T" in funds.label(rep, "AAAAY") and funds.label(rep, "AAA") == "AAA"
+
+    asked = []
+
+    def get(url, **kw):
+        asked.append(url)
+        head = "Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n"
+        return 200, {}, (head + ("20261125|AAAAY|30|0|100|O\n" if "FORF" in url else "20261125|AAA|40|0|100|Q\n")).encode()
+    assert funds.fetch_shvol(date(2026, 11, 25), ["AAA", "AAAAY"], getter=get) == {"AAA": [40.0, 100.0], "AAAAY": [30.0, 100.0]}
+    assert len(asked) == 2
+    funds.fetch_shvol(date(2026, 11, 25), ["AAA"], getter=get)
+    assert len(asked) == 3                                                       # no OTC symbol: the OTC file is not read
+
+
+def test_five_day_short_share_against_sixty_days_and_the_crowding_gauge():
+    import pandas as pd
+    days, d, n = {}, date(2026, 11, 25), 0
+    while n < 66:
+        if d.weekday() < 5:
+            days[d.isoformat()] = {"AAA": [(52 if n < 5 else 44 + n % 3) * 1.0, 100.0]}
+            n += 1
+        d -= timedelta(days=1)
+    st = funds.shvol_stats(days, "AAA")
+    assert round(st["r5"], 2) == 0.52 and st["days60"] == 60 and st["z5"] > funds.SHVOL_Z5[1]
+    assert "27%" in funds.shvol_reading(st) and "只作背景" in funds.shvol_reading(st)
+    assert funds.shvol_reading({"z": 0.0}) == ""                                  # fewer than 30 days: nothing is said
+    idx = pd.bdate_range("2026-10-01", periods=30)
+    spy = pd.Series([100.0] * 30, index=idx)
+    gvip = pd.Series([100.0] * 9 + [100.0 - i * 0.2 for i in range(21)], index=idx)
+    c = funds.crowd(gvip, spy)
+    assert round(c["rel"], 3) == -0.04 and c["date"] == f"{idx[-1]:%Y-%m-%d}" and "35%" in funds.crowd_reading(c)
+    assert funds.crowd(gvip.iloc[:10], spy) is None
+    p = next(x for x in funds.cftc_positions(cftc_rows(), TODAY) if x["code"] == funds.NQ)
+    assert p["change4"] is not None and "4 周" in funds.cftc_change_reading(p)
+    assert funds.cftc_change_reading({**p, "code": "13874A"}) == ""
