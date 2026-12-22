@@ -651,7 +651,8 @@ class Engine:
             y = time.localtime().tm_year
             curve = treasury.fetch_curve(y - 1, **kw) + treasury.fetch_curve(y, **kw)
             auctions = treasury.assess(treasury.parse(treasury.fetch_auctions(**kw, size=80)), curve)
-            rep = {"ts": time.time(), "summary": treasury.curve_summary(curve), "auctions": [a.to_dict() for a in auctions[-12:]]}
+            rep = {"ts": time.time(), "summary": treasury.curve_summary(curve), "auctions": [a.to_dict() for a in auctions[-12:]],
+                   "ten": [[r["date"], r["10 Yr"]] for r in curve if r.get("10 Yr") is not None]}
             lc = self.cfg.get("rates.liquidity", {}) or {}
             if lc.get("enabled", True):
                 try:
@@ -671,11 +672,59 @@ class Engine:
         self.store.set_meta("rates:at", time.time())
         return self._rates
 
+    def _ten_cfg(self) -> dict:
+        c = self.cfg.get("rates.ten_year", {}) or {}
+        return {"enabled": bool(c.get("enabled", True)) and bool(self.cfg.get("rates.enabled", True)),
+                "above": float(c.get("above", 5.0)), "below": float(c.get("below", 4.8))}
+
+    def _ten_year(self) -> dict | None:
+        """The 10-year switch: the Treasury's closes, then the live ^TNX quote; the state is kept between runs."""
+        c = self._ten_cfg()
+        closes = (self._rates or {}).get("ten")
+        if not c["enabled"] or not closes:
+            return None
+        live = None
+        intr = self._intraday.get("^TNX")
+        if intr is not None and len(intr):
+            live = (f"{intr.index[-1].tz_localize('UTC').tz_convert('America/New_York'):%Y-%m-%d}", float(intr["close"].iloc[-1]))
+        prev = self.store.get_meta("rates:ten", None)
+        if prev and (prev.get("above"), prev.get("below")) != (c["above"], c["below"]):
+            prev = None                                     # other levels: replay from the closes
+        st = treasury.ten_state(closes, prev, live, c["above"], c["below"])
+        if st and st != prev:
+            self.store.set_meta("rates:ten", st)
+        return st
+
+    def _ten_alerts(self, t: dict | None) -> list[Alert]:
+        if not t or not t.get("since"):
+            return []
+        recent = time.strftime("%Y-%m-%d", time.localtime(time.time() - 4 * 86400))
+        if not t["on"] and (not t.get("was") or t["since"] < recent):
+            return []
+        line, tail = treasury.ten_line(t), L("数据来自美国财政部每日收益率（收盘）和 ^TNX（盘中）。门槛是你定的，减多少由你决定；不是预测，也不是买卖建议。",
+                                             "Data: the Treasury's daily yields (close) and ^TNX (intraday). The levels are yours and so is how much to cut; not a prediction and not a recommendation.")
+        if t["on"]:
+            title = L(f"10 年期美债收益率高于 {t['above']:g}%：按你的规则，降低风险", f"10-year Treasury yield above {t['above']:g}%: your rule says reduce risk")
+            mean = L("长端利率高，会压低股票估值，高估值的成长 / 科技股受影响最大；国债也更有吸引力，资金可能从股票流出。",
+                     "High long rates weigh on stock valuations, most of all on highly valued growth / tech stocks, and make bonds a stronger rival for money.")
+            rule = L(f"解除条件：跌破 {t['below']:g}%。在 {t['below']:g}%–{t['above']:g}% 之间警告不变，避免来回反复。",
+                     f"It clears below {t['below']:g}%. Between {t['below']:g}% and {t['above']:g}% the warning stays, so it does not flip back and forth.")
+        else:
+            title = L(f"10 年期美债收益率跌破 {t['below']:g}%：风险解除", f"10-year Treasury yield below {t['below']:g}%: the warning is cleared")
+            mean = L("长端利率对股票估值的压力减轻。但如果利率是因为衰退担忧急跌，股票不一定受益，要一起看大盘。",
+                     "Less pressure from long rates on valuations. If yields fell on recession worries, stocks need not benefit: read it together with the index.")
+            rule = L(f"再次升破 {t['above']:g}% 会重新警告。", f"A rise above {t['above']:g}% turns the warning on again.")
+        return [Alert(f"rates:ten:{'on' if t['on'] else 'off'}:{t['since']}", "rates", "", "high" if t["on"] else "warn", title,
+                      "\n".join([line, L("意味着：", "What it means: ") + mean, rule, treasury.ten_basis(t), tail]),
+                      {"brief": [line, L("意味着：", "What it means: ") + mean, rule]})]
+
     def _rates_alerts(self, snap: Snapshot) -> list[Alert]:
         rep = self._rates
         if not rep or not self.cfg.get("rates.enabled", True):
             return []
-        out: list[Alert] = []
+        ten = self._ten_year()
+        snap.rates = {**rep, "ten_state": ten}
+        out: list[Alert] = self._ten_alerts(ten)
         cut = time.strftime("%Y-%m-%d", time.localtime(time.time() - 4 * 86400))
         for d in rep.get("auctions") or []:
             if d.get("date", "") < cut or d.get("verdict") == "normal" and not self.cfg.get("rates.alert_normal", False):
@@ -1263,7 +1312,8 @@ class Engine:
         except Exception:
             log.exception("reading plans failed")
         idx = self._index_symbols()
-        return sorted(set(symbols) | {bench} | fx | set(idx) | ({"^VIX"} if idx else set()))
+        return sorted(set(symbols) | {bench} | fx | set(idx) | ({"^VIX"} if idx else set())
+                      | ({"^TNX"} if self._ten_cfg()["enabled"] else set()))
 
     def build_snapshot(self, positions: dict[str, Position] | None = None) -> Snapshot:
         if positions is None:
@@ -1373,7 +1423,10 @@ class Engine:
         finally:
             self._building = None
         self._playbook(snap)
-        snap.rates = self._rates if self.cfg.get("rates.enabled", True) else None
+        if not self.cfg.get("rates.enabled", True):
+            snap.rates = None
+        elif not snap.rates:
+            snap.rates = self._rates
         snap.depth = self._depth
         snap.funds = self._funds if self.cfg.get("funds.enabled", True) else None
         snap.pm = self._pm if self._pm_cfg()["enabled"] else None

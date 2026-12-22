@@ -19,6 +19,15 @@ For each auction:
 Each figure is compared with the average of the last six auctions of the same original term. An
 auction is called weak when at least two of: bid-to-cover 0.1 or more below that average, dealer
 share 3 points or more above it, tail estimate of +1 bp or more; strong for the mirror image.
+
+The 10-year switch (``rates.ten_year``): on when the yield goes above ``above`` (5 %), off only when it
+goes below ``below`` (4.8 %); in between it keeps its last state, so a yield hovering at 5 % does not
+flip it back and forth. The levels are the user's. Replayed on daily closes of ^TNX to 2026-12-22:
+  - since 1998 it was on 7 times (1999-2002 four times, 2006, 2007, 2026-09 on), 1,067 days with 63 days after them;
+  - S&P 500 over the next 63 trading days: -1.5 % on average while on, +2.7 % while off; Nasdaq-100 -1.5 % and
+    +4.5 %. A Nasdaq-100 fall of more than 10 % within those 63 days: 54 % of days on, 18 % of days off;
+  - from 1986 on, with the higher-rate years in, the gap is small (S&P +2.2 % on, +2.7 % off).
+Seven spells, most of them inside the 2000-02 bear market, are too few to show that the yield is the cause.
 """
 from __future__ import annotations
 
@@ -192,6 +201,59 @@ def curve_line(s: dict | None) -> str:
              f"10 年 − 2 年 {s.get('10-2', 0):+.0f}bp{inv}",
              f"Treasury yields ({s['date'][5:]}): 2y {s.get('2 Yr', 0):.2f}%{ce('2 Yr')}, 10y {s.get('10 Yr', 0):.2f}%{ce('10 Yr')}, 30y {s.get('30 Yr', 0):.2f}%{ce('30 Yr')}; "
              f"10y − 2y {s.get('10-2', 0):+.0f}bp{inv}")
+
+
+def ten_state(closes, prev: dict | None = None, live: tuple | None = None, above: float = 5.0, below: float = 4.8) -> dict | None:
+    """The 10-year switch after the official ``closes`` [(date, yield)] and a ``live`` (date, yield), going on from ``prev``.
+
+    An intraday crossing counts at once. A close dated before the last crossing is not applied again."""
+    if below > above:
+        below = above
+    ok = lambda v: v is not None and v == v and 0 < v < 25
+    st = {k: (prev or {}).get(k) for k in ("on", "since", "asof", "peak", "was")}
+    st["on"] = bool(st["on"])
+
+    def step(d, v):
+        if not st["on"] and v > above:
+            st.update(on=True, since=d, peak=v, was=False)
+        elif st["on"] and v < below:
+            st.update(on=False, since=d, was=True)
+        elif st["on"]:
+            st["peak"] = max(st["peak"] or v, v)
+
+    closes = sorted({d: v for d, v in closes or [] if ok(v)}.items())
+    for d, v in closes:
+        if (st["asof"] is None or d > st["asof"]) and (not prev or not st["since"] or d >= st["since"]):
+            step(d, v)
+            st["asof"] = d
+    now = (*closes[-1], False) if closes else None
+    if live and ok(live[1]) and (now is None or live[0] > now[0]):
+        step(*live)
+        now = (*live, True)
+    if now is None:
+        return None
+    return {**st, "date": now[0], "value": now[1], "live": now[2], "above": above, "below": below}
+
+
+def ten_line(t: dict) -> str:
+    v, a, b = t["value"], t["above"], t["below"]
+    when = L(f"{t['date'][5:]} {'盘中' if t['live'] else '收盘'}", f"{t['date'][5:]} {'intraday' if t['live'] else 'close'}")
+    if t["on"]:
+        return L(f"10 年期美债 {v:.2f}%（{when}）：警告中，{t['since']} 升破 {a:g}%，期间最高 {t['peak']:.2f}%；跌破 {b:g}% 才解除，还差 {(v - b) * 100:.0f}bp",
+                 f"10-year Treasury {v:.2f}% ({when}): warning on since it rose above {a:g}% on {t['since']}, peak {t['peak']:.2f}%; it clears below {b:g}%, {(v - b) * 100:.0f}bp away")
+    return L(f"10 年期美债 {v:.2f}%（{when}）：没有警告，离 {a:g}% 的警告线还有 {(a - v) * 100:.0f}bp",
+             f"10-year Treasury {v:.2f}% ({when}): no warning, {(a - v) * 100:.0f}bp below the {a:g}% line")
+
+
+def ten_basis(t: dict) -> str:
+    if (t["above"], t["below"]) != (5.0, 4.8):
+        return L("门槛是你设的，历史统计只算过 5% / 4.8% 这一组。", "The levels are yours; the history was only worked out for 5% / 4.8%.")
+    return L("历史参考（1998 年至今，按收盘重放）：警告期间，之后 63 个交易日标普平均 −1.5%、纳指 100 平均 −1.5%；没有警告时是 +2.7% 和 +4.5%。"
+             "警告期间的交易日里有 54% 在 63 天内碰到纳指 100 再跌 10% 以上，平时是 18%。但一共只有 7 段，多数在 2000–2002 年熊市里，不能证明是利率造成的；"
+             "从 1986 年算起，标普的差距只有 +2.2% 对 +2.7%。",
+             "History (since 1998, replayed on closes): over the next 63 sessions the S&P averaged -1.5% and the Nasdaq-100 -1.5% while the warning was on, against +2.7% and +4.5% while off. "
+             "On 54% of warning days the Nasdaq-100 fell more than 10% within 63 sessions, against 18% otherwise. But there were only 7 spells, most inside the 2000-02 bear market, "
+             "which does not show the yield was the cause; from 1986 on the S&P gap is only +2.2% against +2.7%.")
 
 
 VERDICT = {"weak": L("疲弱", "weak"), "strong": L("强劲", "strong"), "normal": L("一般", "ordinary")}

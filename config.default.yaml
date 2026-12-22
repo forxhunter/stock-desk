@@ -251,6 +251,10 @@ rates:
   scan_minutes: 60
   move_bp: 10                   # 10 年或 30 年收益率单日变动超过这么多个基点时提醒
   alert_normal: false           # true = “一般”的拍卖也提醒；默认只提醒疲弱 / 强劲的
+  ten_year:                     # 10 年期美债收益率警告线：高于 above 警告（降低风险），跌破 below 才解除，中间保持原状态；盘中就算
+    enabled: true
+    above: 5.0
+    below: 4.8
   liquidity:                    # 系统资金：隔夜利率（EFFR / SOFR）、逆回购、常备回购、财政部现金账户（纽约联储、财政部公开数据，说明见 src/stockdesk/liquidity.py）
     enabled: true               # 历史上不能区分筑底真假、也不能预测大盘一个月走势，所以只作背景和资金面紧张提醒，不计入评级
     stress_bp: 5                # SOFR 比美联储利率上限高出至少这么多个基点时提醒

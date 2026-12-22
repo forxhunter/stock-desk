@@ -211,6 +211,8 @@ def day_points(snap) -> list[str]:
         out.append(_depth.line(snap.depth))
     rates = getattr(snap, "rates", None) or {}
     from . import treasury
+    if rates.get("ten_state"):
+        out.append(treasury.ten_line(rates["ten_state"]))
     if rates.get("summary"):
         out.append(treasury.curve_line(rates["summary"]))
     if rates.get("liquidity"):

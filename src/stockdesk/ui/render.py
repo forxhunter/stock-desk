@@ -261,6 +261,11 @@ def rates_html(rates) -> str:
     if not rates:
         return ""
     out = []
+    if rates.get("ten_state"):
+        t = rates["ten_state"]
+        out.append(_h(L("10 年期美债警告线", "10-year Treasury warning line"), L(f"高于 {t['above']:g}% 警告 · 低于 {t['below']:g}% 解除", f"on above {t['above']:g}% · off below {t['below']:g}%")))
+        out.append(f'<p style="margin:4px 0 6px 10px; color:{T.RED if t["on"] else T.TEXT};">{esc(treasury.ten_line(t))}</p>')
+        out.append(_note(esc(treasury.ten_basis(t))))
     if rates.get("liquidity"):
         from .. import liquidity
         lq = rates["liquidity"]
