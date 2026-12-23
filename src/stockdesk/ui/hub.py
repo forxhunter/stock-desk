@@ -87,6 +87,7 @@ class HubWindow(QWidget):
         self.pal = pal
         self.snap: Snapshot | None = None
         self.cfg = Config.load()
+        self._stale: set[str] = set()         # pages not drawn since the last snapshot
         self._open: set[str] = set()          # folded parts the reader has flipped (render._fold)
         self._alert_cat = "all"               # category shown on the alerts page
         self._items: dict[str, QListWidgetItem] = {}
@@ -220,11 +221,22 @@ class HubWindow(QWidget):
 
     def showEvent(self, e):
         win11.dark_titlebar(int(self.winId()))
+        self._fresh(self.page())
         super().showEvent(e)
+
+    def closeEvent(self, e):
+        """A closed window keeps what the user typed but not the pages: they are drawn again when it is opened."""
+        super().closeEvent(e)
+        if e.isAccepted():
+            for b in (self.overview, self.alerts, self.briefing, self.bases, self.portfolio, self.flow, self.playbook,
+                      self.research, self.funds, self.congress):
+                b.clear()
+            self._stale = set(TABS)
 
     def _goto(self, item, _prev=None) -> None:
         key = item.data(Qt.UserRole) if item is not None else None
         if key in TABS:
+            self._fresh(key)
             self.stack.setCurrentIndex(TABS.index(key))
 
     def page(self) -> str:
@@ -240,19 +252,25 @@ class HubWindow(QWidget):
     # ---- rendering
     def set_snapshot(self, snap: Snapshot) -> None:
         self.snap = snap
-        for name in TABS:
-            self._render(name)
+        self._stale = set(TABS)               # only the page on screen is drawn now, the others when they are opened
+        if self.isVisible():
+            self._fresh(self.page())
         fresh = len(render.fresh_alerts(snap.alerts))
         hot = sum(1 for i in snap.flow.items if i.severity != "info") if snap.flow else 0
         self._items["alerts"].setText(TITLES["alerts"] + (f"　{fresh}" if fresh else ""))
         self._items["alerts"].setToolTip(L(f"近 24 小时中、高级别的提醒 {fresh} 条，共 {len(snap.alerts)} 条", f"{fresh} medium or high alerts in the last 24 hours, {len(snap.alerts)} in all"))
         self._items["flow"].setText(TITLES["flow"] + (f"　{hot}" if hot else ""))
 
+    def _fresh(self, name: str) -> None:
+        if name in self._stale:
+            self._render(name)
+
     def _render(self, name: str, keep: bool = True) -> None:
         """Rebuild one page from the current snapshot (``keep``: stay at the same scroll position)."""
         snap = self.snap
         if snap is None:
             return
+        self._stale.discard(name)
         watch = {v.symbol for v in snap.tickers}
         if name == "overview":
             b, html = self.overview, render.overview_html(snap, self.pal)

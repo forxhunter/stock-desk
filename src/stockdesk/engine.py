@@ -1202,6 +1202,10 @@ class Engine:
         self._congress_prices(s, tickers, fetch)
         bench = self._daily.get(self.cfg.get("app.benchmark", "SPY"))
         rep = congress.build_report(trades, self._cg_bars, bench, s, set(self.watchlist.symbols()), now=time.time())
+        if not self.store.get_meta("congress:backlog", 0):
+            # over a thousand price histories (about 100 MB) for a scan that runs once an hour: read them from the
+            # local store each time. While reports are queued the scan runs every two minutes, so they are kept.
+            self._cg_bars, self._cg_missing = {}, set()
         docs = self.store.congress_docs(since)
         rep.since, rep.errors = since, errors
         rep.docs, rep.scans = sum(1 for d in docs if d["status"] == "ok"), sum(1 for d in docs if d["status"] == "scan")

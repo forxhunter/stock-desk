@@ -10,6 +10,7 @@ import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QLockFile, QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QIcon, QLinearGradient, QPainter, QPainterPath,
@@ -26,9 +27,11 @@ from ..engine import Engine, Snapshot
 from ..i18n import L
 from . import theme as T
 from . import win11
-from .detail import DetailWindow
 from .hub import HubWindow, guard_wheel
 from .widget import DeskWidget
+
+if TYPE_CHECKING:
+    from .detail import DetailWindow
 
 log = logging.getLogger("stockdesk")
 
@@ -743,12 +746,19 @@ class App(QObject):
             return
         win = self.details.get(symbol)
         if win is None:
+            from .detail import DetailWindow       # loads the chart library: only once a chart is opened
             win = self.details[symbol] = DetailWindow(symbol, self.pal)
             win.setWindowIcon(app_icon())
+            win.closed.connect(self._detail_closed)
         win.set_view(self.snap.get(symbol), self.snap.trades, self.snap.refs.get(symbol), self._plan_of(symbol))
         win.show()
         win.raise_()
         win.activateWindow()
+
+    def _detail_closed(self, symbol: str) -> None:
+        win = self.details.pop(symbol, None)
+        if win is not None:
+            win.deleteLater()
 
     def _ensure_hub(self) -> HubWindow:
         if self.hub is None:

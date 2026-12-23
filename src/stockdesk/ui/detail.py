@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, Qt, QUrl
+from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPicture
 from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLabel, QPushButton, QSplitter, QTextBrowser,
                                QVBoxLayout, QWidget)
@@ -62,6 +62,7 @@ class CandleItem(pg.GraphicsObject):
 
 class DetailWindow(QWidget):
     RANGES = ((L("3月", "3M"), 63), (L("6月", "6M"), 126), (L("1年", "1Y"), 252), (L("2年", "2Y"), 504), (L("全部", "All"), 0))
+    closed = Signal(str)       # its symbol; the app then drops the window (about 10 MB each)
     show_range = True          # 震荡区间 overlay; shared by all detail windows in this session
 
     def __init__(self, symbol: str, pal: T.Palette):
@@ -144,6 +145,11 @@ class DetailWindow(QWidget):
     def showEvent(self, e):
         win11.dark_titlebar(int(self.winId()))
         super().showEvent(e)
+
+    def closeEvent(self, e):
+        super().closeEvent(e)
+        if e.isAccepted():
+            self.closed.emit(self.symbol)
 
     def _set_range(self, n: int) -> None:
         self._range = n

@@ -210,7 +210,7 @@ def test_report_alert_and_page(env):
         assert eng.congress_due()                         # a new process builds its report first
         rep = eng.scan_congress()
         assert rep.docs == 15 and rep.scans == 1 and rep.backlog == 0 and rep.score("house:Sharp Trader").tier == "star"
-        assert not eng.congress_due()
+        assert not eng.congress_due() and eng._cg_bars == {}                 # price histories are not kept between scans
         snap = eng.build_snapshot()
         al = {a.id: a for a in snap.alerts if a.kind == "congress"}
         assert set(al) == {"cg:house:new1"}                               # only the accurate member is referred to
@@ -246,6 +246,7 @@ def test_report_alert_and_page(env):
         assert "评级变动" in render.congress_html(snap2.congress, T.Palette(), {"AAA"}) and "评级变动" in "\n".join(headless.digest(snap2))
         store.set_meta("congress:backlog", 7)             # history still being read: no alerts yet
         eng.scan_congress()
+        assert eng._cg_bars                                  # ... except while reports are still queued
         assert not [a for a in eng.build_snapshot().alerts if a.kind == "congress"]
     finally:
         mp.undo()

@@ -99,3 +99,44 @@ def test_hub_side_bar_follows_use_and_every_kind_of_link_works(monkeypatch, tmp_
     assert got == [("detail", "AAA"), ("plan", "DDD.KS"), ("dismiss", "panic:ibkr:1")]
     w.close()
     app.processEvents()
+
+
+def test_hub_draws_only_the_page_on_screen_and_drops_the_text_when_closed(monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from stockdesk.ui import hub as hubmod
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(paths, "USER_CONFIG", tmp_path / "config.yaml")
+    monkeypatch.setattr(paths, "RH_IMPORT_DIR", tmp_path / "imports")
+    monkeypatch.setattr(hubmod.credentials, "has_secret", lambda name: False)
+    monkeypatch.setattr(render.time, "time", lambda: NOW)
+    w = hubmod.HubWindow(T.Palette())
+    w.set_snapshot(Snapshot(ts=NOW, alerts=_alerts()))
+    assert not w.alerts.toPlainText() and not w.overview.toPlainText()           # never opened: nothing is drawn
+    w.show_tab("alerts")
+    assert "杀跌提醒：BBB" in w.alerts.toPlainText()
+    w.set_snapshot(Snapshot(ts=NOW, alerts=[]))
+    assert "杀跌提醒：BBB" not in w.alerts.toPlainText()                          # the page on screen follows the data
+    w.pt_symbol.setText("AAA")
+    w.set_snapshot(Snapshot(ts=NOW, alerts=_alerts()))
+    w.close()
+    assert not w.alerts.toPlainText()
+    w.set_snapshot(Snapshot(ts=NOW, alerts=_alerts()))
+    assert not w.alerts.toPlainText()                                             # closed: a refresh draws nothing
+    w.show_tab("alerts")
+    assert "杀跌提醒：BBB" in w.alerts.toPlainText() and w.pt_symbol.text() == "AAA"
+    monkeypatch.setattr(T, "PRIVATE", True)                                       # privacy switched on: no old page shows up
+    w.set_snapshot(Snapshot(ts=NOW, alerts=_alerts()))
+    assert "杀跌提醒：BBB" not in w.alerts.toPlainText()
+    w.close()
+    app.processEvents()
+
+
+def test_numpy_is_limited_to_one_thread_before_it_loads():
+    import os
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"}
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    code = "import sys, stockdesk, os; print(os.environ['OPENBLAS_NUM_THREADS'], 'numpy' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["1", "False"], out.stderr
