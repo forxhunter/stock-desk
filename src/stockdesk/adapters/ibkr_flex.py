@@ -8,6 +8,7 @@ The token is read from the OS keyring and is never logged or put into error mess
 """
 from __future__ import annotations
 
+import hashlib
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -16,10 +17,12 @@ from zoneinfo import ZoneInfo
 from ..i18n import L
 from ..credentials import redact
 from ..models import BrokerData, Position, Trade
-from .base import AdapterError, AdapterUnavailable, BrokerAdapter, HttpGet, http_get
+from .base import AdapterError, AdapterUnavailable, BrokerAdapter, HttpGet, Rejected, http_get
 
 SEND_URL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest"
 _NY = ZoneInfo("America/New_York")
+BAD_TOKEN = ("1012", "1015")      # expired / invalid: only a new token helps
+LOCKED = "1025"                   # too many failed attempts: about two hours, for every machine and any token
 
 
 def _num(v, default=0.0) -> float:
@@ -88,11 +91,17 @@ class IbkrFlexAdapter(BrokerAdapter):
         self._token, self.query_id = token, str(query_id or "").strip()
         self._get, self._poll, self._max_polls, self._sleep = getter, poll_seconds, max_polls, sleep
 
+    def token_mark(self) -> str:
+        """A few characters that change when the token does (it cannot be worked out from them)."""
+        return hashlib.sha256((self._token or "").encode()).hexdigest()[:8]
+
     def fetch(self) -> BrokerData:
         if not self._token or not self.query_id:
             raise AdapterUnavailable(L("Flex 未配置：需要 Query ID 和 token（token 保存在 Windows 凭据管理器）", "Flex is not set up: a Query ID and a token are needed (the token is kept in Windows Credential Manager)"))
         try:
             return parse_statement(self._download())
+        except Rejected as e:
+            raise Rejected(redact(str(e), self._token), e.code) from None
         except AdapterError as e:
             raise type(e)(redact(str(e), self._token)) from None
 
@@ -103,10 +112,10 @@ class IbkrFlexAdapter(BrokerAdapter):
         except ET.ParseError:
             raise AdapterError(L("Flex 返回内容无法解析", "The Flex response could not be parsed")) from None
         if (root.findtext("Status") or "") != "Success":
-            raise AdapterError(L(f"Flex 请求被拒绝：{root.findtext('ErrorCode') or ''} "
+            raise Rejected(L(f"Flex 请求被拒绝：{root.findtext('ErrorCode') or ''} "
                                f"{root.findtext('ErrorMessage') or ''}".strip(),
                                f"Flex request rejected: {root.findtext('ErrorCode') or ''} "
-                               f"{root.findtext('ErrorMessage') or ''}".strip()))
+                               f"{root.findtext('ErrorMessage') or ''}".strip()), (root.findtext("ErrorCode") or "").strip())
         code, base = root.findtext("ReferenceCode"), root.findtext("Url")
         if not code or not base or not base.startswith("https://"):
             raise AdapterError(L("Flex 返回缺少 ReferenceCode / Url", "The Flex response is missing ReferenceCode / Url"))

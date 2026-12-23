@@ -13,9 +13,9 @@ import pandas as pd
 
 from . import brief, briefing, congress, credentials, depth, flow, funds, insight, liquidity, notify, paths, plans, playbook, pmstock, treasury
 from .adapters import congress as congress_src
-from .adapters.base import AdapterError, AdapterUnavailable, BrokerAdapter, RateLimited
+from .adapters.base import AdapterError, AdapterUnavailable, BrokerAdapter, OnHold, RateLimited, Rejected
 from .adapters.ibkr_cp import IbkrClientPortalAdapter
-from .adapters.ibkr_flex import IbkrFlexAdapter
+from .adapters.ibkr_flex import BAD_TOKEN, LOCKED, IbkrFlexAdapter
 from .adapters.ibkr_tws import IbkrTwsAdapter
 from .adapters.polymarket import PolymarketAdapter, for_watchlist
 from .adapters.robinhood_csv import RobinhoodCsvAdapter
@@ -209,6 +209,21 @@ class Engine:
             return float(self.cfg.get("sources.ibkr_flex.min_interval_minutes", 30)) * 60
         return 0.0
 
+    def _flex_hold(self, a: BrokerAdapter, force: bool) -> None:
+        """Do not ask IBKR again with a token it has refused.
+
+        Five refusals lock the service for about two hours, on every machine and for a new token too, and one more
+        try with the old token locks it again. So an expired token is not used until it has been replaced, and a
+        locked service is asked every 20 minutes (or when the user refreshes by hand).
+        """
+        h = self.store.get_meta("flex:hold", None)
+        if not isinstance(a, IbkrFlexAdapter) or not h or h["token"] != a.token_mark():
+            return
+        if h["code"] in BAD_TOKEN:
+            raise OnHold(L("Flex 令牌已过期或无效，换上新令牌之前不再请求", "The Flex token has expired or is invalid; not asking again until it is replaced"))
+        if not force and time.time() < h["until"]:
+            raise OnHold(L("IBKR 因失败次数过多暂时锁定了 Flex（约 2 小时），稍后自动重试", "IBKR has locked Flex after too many failed attempts (about 2 hours); will retry automatically"))
+
     def sync_brokers(self, force: bool = False) -> None:
         adapters = self._adapters()
         active = {a.name for a in adapters}
@@ -224,6 +239,7 @@ class Engine:
             if not force and a.name in self._broker and age is not None and age < self._min_interval(a.name):
                 continue
             try:
+                self._flex_hold(a, force)
                 data = a.fetch()
                 self._broker[a.name] = data
                 self.store.set_meta(f"broker:{a.name}", {
@@ -237,6 +253,8 @@ class Engine:
                                                 f"{', ' + str(len(data.trades)) + ' trade(s)' if data.trades else ''}"
                                                 f"{'. ' + notes if notes else ''}"))
             except AdapterError as e:
+                if isinstance(a, IbkrFlexAdapter) and isinstance(e, Rejected) and e.code in (*BAD_TOKEN, LOCKED):
+                    self.store.set_meta("flex:hold", {"token": a.token_mark(), "code": e.code, "until": time.time() + 1200})
                 cached = self.store.get_meta(f"broker:{a.name}")
                 state = "off" if isinstance(e, AdapterUnavailable) else "error"
                 msg = L(f"{a.label}：{e}", f"{a.label}: {e}")
@@ -247,7 +265,8 @@ class Engine:
                 if a.name in self._broker:
                     msg += L("（显示的是上次同步的持仓）", " (showing the positions from the last sync)")
                 self._status[a.name] = (state, msg)
-                log.warning("broker %s unavailable: %s", a.name, e)
+                if not isinstance(e, OnHold):
+                    log.warning("broker %s unavailable: %s", a.name, e)
             except Exception as e:  # never let a broker problem kill the refresh loop
                 self._status[a.name] = ("error", L(f"{a.label}：内部错误 {type(e).__name__}", f"{a.label}: internal error {type(e).__name__}"))
                 log.exception("broker %s failed", a.name)

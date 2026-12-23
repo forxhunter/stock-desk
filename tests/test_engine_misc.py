@@ -571,3 +571,35 @@ def test_depth_walls_and_line():
     text = depth.line({"activity": (72e6, 48e6, 1.5), "book": (716.4, 3440, 716.8, 40), "walls": {"put": (700.0, 7016.0, 185e3), "call": (750.0, 7517.0, 104e3)}})
     assert "为平均的 1.5 倍（活跃）" in text and "买卖价差 0.40 美元" in text and "≈7,016 点" in text and "≈7,517 点" in text
     assert depth.line(None) == "" and depth.line({}) == ""
+
+
+def test_flex_stops_asking_with_a_refused_token(env, monkeypatch):
+    from stockdesk import engine as em
+    from stockdesk.adapters.ibkr_flex import IbkrFlexAdapter
+    eng, market, store, _ = env
+    clock, calls, reply, token = [1_800_000_000.0], [], ["1012"], ["111111"]
+    monkeypatch.setattr(em.time, "time", lambda: clock[0])
+
+    def getter(url, **kw):
+        calls.append(url)
+        if reply[0] == "ok":
+            return (200, {}, b"<R><Status>Success</Status><ReferenceCode>1</ReferenceCode><Url>https://x.test/r</Url></R>") \
+                if "SendRequest" in url else (200, {}, b"<FlexQueryResponse/>")
+        return 200, {}, f"<R><Status>Fail</Status><ErrorCode>{reply[0]}</ErrorCode><ErrorMessage>no</ErrorMessage></R>".encode()
+    monkeypatch.setattr(eng, "_adapters", lambda: [IbkrFlexAdapter(token[0], "42", getter=getter, sleep=lambda s: None)])
+
+    def sync(minutes=10, force=False):
+        clock[0] += minutes * 60
+        n = len(calls)
+        eng.sync_brokers(force)
+        return len(calls) - n
+    assert sync() == 1                                     # refused: expired
+    assert sync(600) == 0 and sync(force=True) == 0        # the same token is never tried again, not even by hand
+    assert "令牌已过期" in eng._status["ibkr_flex"][1]
+    assert token[0] not in str(store.get_meta("flex:hold"))
+    token[0], reply[0] = "222222", "1025"
+    assert sync() == 1                                     # a new token is tried at once, but the service is still locked
+    assert sync() == 0 and "锁定" in eng._status["ibkr_flex"][1]
+    assert sync(1, force=True) == 1                        # by hand: allowed
+    reply[0] = "ok"
+    assert sync(21) == 2 and eng._status["ibkr_flex"][0] == "ok"

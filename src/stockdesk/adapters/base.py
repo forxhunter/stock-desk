@@ -32,6 +32,18 @@ class RateLimited(AdapterError):
     """The source asked us to slow down."""
 
 
+class Rejected(AdapterError):
+    """The source answered and refused; ``code`` is its own error code."""
+
+    def __init__(self, msg: str = "", code: str = ""):
+        super().__init__(msg)
+        self.code = code
+
+
+class OnHold(AdapterError):
+    """Not asked at all: an earlier refusal still stands."""
+
+
 class BrokerAdapter(ABC):
     """Read-only account snapshot: positions (+ recent executions if available)."""
     name: str = "broker"
